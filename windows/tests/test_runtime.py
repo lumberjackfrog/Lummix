@@ -62,6 +62,21 @@ def verify_studio_assets(fetch, installed):
     return checkout_line_endings
 
 
+def verify_first_web_player(fetch, capabilities, mic):
+    assert "spotify-web-player-v1" in capabilities
+    assert mic["spotifyPlayer"] == "web" and mic["spotifyWebBroadcast"] is False
+    assert mic["routeActive"] is False and mic["spotifyCapture"] == "off"
+    page = fetch(41835, "/Mixer%20preview.html")
+    assert page.status_code == 200 and b'id="spotify-web-library"' in page.content
+    retired = ("/spotify/status", "/spotify/peak", "/spotify/volume", "/mix/soloist")
+    for endpoint in retired:
+        assert fetch(41838, endpoint).status_code == 404, endpoint
+    return {"player": mic["spotifyPlayer"], "sharing": mic["spotifyWebBroadcast"],
+            "routeActive": mic["routeActive"], "capture": mic["spotifyCapture"],
+            "libraryControlServed": True, "retiredEndpointsChecked": len(retired),
+            "processCaptureSupported": "spotify-web-process-mix-v1" in capabilities}
+
+
 def verify_reinstall_profile(exe, phase):
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("The reinstall profile check requires a fresh GitHub Actions runner.")
@@ -261,9 +276,7 @@ def main(installed_exe=None):
                     alias=json.loads(result.stdout)
                     assert alias["aliasError"] is None and alias["captureName"]==mic["captureName"]
                     report["alreadyNamedEndpoint"]=alias["captureName"]
-                for retired in ("/spotify/status", "/spotify/peak", "/spotify/volume", "/mix/soloist"):
-                    assert fetch(41838, retired).status_code == 404, retired
-                assert mic["spotifyPlayer"] == "web" and mic["spotifyWebBroadcast"] is False
+                report["firstRunWebPlayer"] = verify_first_web_player(fetch, health["capabilities"], mic)
                 ducks = fetch(41838,"/mix/duck").json()
                 assert ducks["state"] in ("waiting_mic","off","unavailable")
                 report["duck"] = {k:ducks[k] for k in ("enabled","state","depthDb")}

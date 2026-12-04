@@ -4,6 +4,8 @@ import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -17,6 +19,20 @@ spec.loader.exec_module(store)
 
 
 class StorePackageTests(unittest.TestCase):
+    def test_release_workflow_selects_the_first_player_supported_by_each_version(self):
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        if not shell:
+            self.skipTest("The Windows installer release workflow runs in PowerShell")
+        workflow = (ROOT / ".github/workflows/release-smoke.yml").read_text(encoding="utf-8")
+        selector, = [line.lstrip() for line in workflow.splitlines() if line.lstrip().startswith("$playerSmoke =")]
+        versions = {"1.0.5": "none", "1.0.8": "none", "1.0.9": "desktop", "1.0.10": "desktop",
+                    "1.0.15": "desktop", "1.0.16": "web", "1.0.17": "web", "2.0.0": "web"}
+        values = ",".join("'" + version + "'" for version in versions)
+        command = f"foreach ($version in [version[]]@({values})) {{\n{selector}\n$playerSmoke\n}}"
+        result = subprocess.check_output([shell, "-NoProfile", "-NonInteractive", "-Command", command], text=True)
+        self.assertEqual(result.splitlines(), list(versions.values()))
+        self.assertIn("inputs.first_driver && steps.package.outputs.playerSmoke == 'desktop'", workflow)
+
     def test_rust_flags_preserve_spaces_and_remap_nested_directories_last(self):
         with tempfile.TemporaryDirectory(prefix="Lummix build ") as tmp:
             cache = Path(tmp) / "Cargo cache"
