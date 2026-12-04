@@ -121,9 +121,14 @@ class WristWebMedia(unittest.TestCase):
             expect(wrist).to_have_attribute("data-lummix-web-tint","")
             expect(buttons.nth(1).locator(".bi-pause-fill")).to_have_count(1)
             self.assertTrue(page.evaluate("originals.every((b,i)=>b===drawer.querySelectorAll('button')[i])"))
-            for i in range(3):
-                with page.expect_response(lambda res: res.url==PANEL+"/controls"):
+            for i, action in enumerate(("previous", "toggle", "next")):
+                expected = {"webTransport": action, "revision": 1}
+                with page.expect_response(lambda res: res.url == PANEL + "/controls"
+                                          and res.request.method == "POST"
+                                          and res.request.post_data_json == expected) as control:
                     buttons.nth(i).click()
+                self.assertEqual(control.value.status, 202)
+                control.value.finished()
             self.assertEqual(actions,[dict(webTransport=a,revision=1) for a in ("previous","toggle","next")])
             panel=page.frame_locator("#lummix-live-wrist")
             slider=panel.get_by_role("slider",name="Spotify Web volume")
