@@ -53,7 +53,7 @@ impl Drop for RuntimeId {
     }
 }
 
-unsafe fn runtime_id(element: &IUIAutomationElement) -> Result<Option<Vec<i32>>> {
+pub(super) unsafe fn runtime_id(element: &IUIAutomationElement) -> Result<Option<Vec<i32>>> {
     let array = element.GetRuntimeId()?;
     if array.is_null() {
         return Ok(None);

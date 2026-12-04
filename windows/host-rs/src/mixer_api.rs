@@ -1,5 +1,5 @@
 use crate::media_http::{payload_limit, NativeBody};
-use crate::{profile, setup_runtime};
+use crate::{discord_presence::Presence, profile, setup_runtime, vrchat_chatbox::Chatbox};
 use lummix_dsp::{
     control_plane::{valid_profile, ControlState},
     runtime::{self, Controls, LiveRoute},
@@ -19,8 +19,14 @@ pub(crate) const ROUTES: &[(&str, &str)] = &[
     ("POST", "/mix/duck"),
     ("GET", "/mix/mic"),
     ("POST", "/mix/mic"),
+    ("GET", "/mix/test"),
+    ("POST", "/mix/test"),
     ("GET", "/mix/preferences"),
     ("POST", "/mix/preferences"),
+    ("GET", "/mix/web-peak"),
+    ("GET", "/mix/chatbox-connection"),
+    ("GET", "/mix/discord-presence"),
+    ("POST", "/mix/discord-presence"),
 ];
 type Reply = (u16, Value);
 type Checked<T> = Result<T, Reply>;
@@ -146,11 +152,82 @@ fn list(v: &Value, key: &str) -> Vec<String> {
         .filter_map(|x| x.as_str().map(str::to_owned))
         .collect()
 }
+fn exact_microphone(selection: &Value) -> Option<&str> {
+    let id = selection["savedId"].as_str().filter(|id| !id.is_empty())?;
+    (selection["selectedId"].as_str() == Some(id)).then_some(id)
+}
+
 struct State {
     control: ControlState,
+    web_broadcast: bool,
+    web_target: Option<runtime::BrowserTarget>,
+    web_playing: bool,
+    global_pulse: bool,
+    auto_mix: Option<AutoMix>,
     route: Option<LiveRoute>,
+    check: Option<PrivateCheck>,
+    last_check: Value,
+}
+struct AutoMix {
+    enabled: Option<bool>,
+    revision: String,
+    next_attempt: Instant,
+    status: &'static str,
+}
+impl AutoMix {
+    fn new(enabled: Option<bool>) -> Self {
+        Self {
+            enabled,
+            revision: crate::private_http::token().unwrap_or_default(),
+            next_attempt: Instant::now(),
+            status: "waiting_cable",
+        }
+    }
+
+    fn due(&self) -> bool {
+        self.enabled == Some(true) && Instant::now() >= self.next_attempt
+    }
+
+    fn status(&self, active: bool) -> &'static str {
+        match self.enabled {
+            None => "choose_mic",
+            Some(false) => "paused",
+            Some(true) if active => "live",
+            Some(true) => self.status,
+        }
+    }
+}
+struct PrivateCheck {
+    id: String,
+    route: LiveRoute,
+    deadline: Instant,
+    has_cable: bool,
 }
 impl State {
+    fn apply_web_audio(&mut self) {
+        if let Some(route) = self.route.as_mut() {
+            route.set_web_audio(self.web_broadcast, self.web_target);
+        }
+        if let Some(check) = self.check.as_mut() {
+            check.route.set_web_audio(self.web_broadcast, self.web_target);
+        }
+    }
+
+    fn check_status(&mut self, stop: bool) -> Value {
+        let Some(check) = self.check.as_ref() else { return self.last_check.clone(); };
+        let left = check.deadline.saturating_duration_since(Instant::now());
+        let phase = if stop { "stopped" } else if !check.route.active() { "interrupted" }
+            else if left.is_zero() { "complete" } else { "running" };
+        let [mic, music, mix] = check.route.test_peaks();
+        let source = if check.has_cable || !self.web_broadcast { check.route.source().0 } else { "cable_unavailable" };
+        let value = json!({"id":check.id,"state":phase,"mic":mic,"music":if self.web_broadcast {music} else {0.0},"mix":mix,"source":source,
+            "spotifyPlayer":"web","spotifyWebBroadcast":self.web_broadcast,"secondsLeft":left.as_millis().div_ceil(1000)});
+        if phase != "running" {
+            self.check.take();
+            self.last_check = value.clone();
+        }
+        value
+    }
     fn controls(&mut self) -> Checked<Controls> {
         let gains = op(&mut self.control, json!({"op":"gain_get"}))?;
         let g = &gains["gains"];
@@ -169,6 +246,7 @@ impl State {
         if let Some(route) = &mut self.route {
             route.configure(c);
         }
+        if let Some(check) = &mut self.check { check.route.configure(c); }
         Ok(())
     }
     fn live(&self) -> Option<&LiveRoute> {
@@ -176,6 +254,12 @@ impl State {
     }
     fn stop(&mut self, error: Value) {
         self.route.take();
+        if let Some(policy) = &mut self.auto_mix {
+            if policy.enabled == Some(true) {
+                policy.status = "checking";
+                policy.next_attempt = Instant::now();
+            }
+        }
         let _ = self
             .control
             .call(&json!({"op":"mic_stopped","error":error}));
@@ -201,21 +285,39 @@ struct Devices {
 pub(crate) struct Mixer {
     state: Mutex<State>,
     devices: Mutex<Devices>,
+    chatbox: Mutex<Option<Chatbox>>,
+    discord: Mutex<Option<Presence>>,
+    web_meter: Mutex<lummix_media::WebRenderMeter>,
     profile: PathBuf,
     assets: PathBuf,
     supported: bool,
 }
 impl Mixer {
+    #[cfg(test)]
     pub(crate) fn new(profile_dir: &Path, assets: &Path, supported: bool) -> Self {
+        Self::for_host(profile_dir, assets, supported, false)
+    }
+
+    pub(crate) fn for_host(profile_dir: &Path, assets: &Path, supported: bool, managed: bool) -> Self {
         let mut control = ControlState::default();
+        let mut auto_mix = managed.then(|| AutoMix::new(None));
+        let settings = profile::current_studio_preferences(&profile_dir.join("studio-preferences.json")).unwrap_or_default();
+        let enabled = |key: &str| settings.get(key).and_then(Value::as_bool) == Some(true);
         for (kind, name) in [
             ("gain", "output-gains.json"),
             ("duck", "mixer-ducking.json"),
             ("mic", "microphone-input.json"),
         ] {
-            let read = profile::load_profile(&profile_dir.join(name), |v| {
-                valid_profile(kind, &Value::Object(v.clone()))
-            });
+            let path = profile_dir.join(name);
+            let valid = |v: &serde_json::Map<String, Value>| valid_profile(kind, &Value::Object(v.clone()));
+            let read = if managed && matches!(kind, "mic" | "gain") {
+                profile::load_current_profile(&path, valid)
+            } else {
+                profile::load_profile(&path, valid)
+            };
+            if let (Some(policy), "mic", Ok(data)) = (&mut auto_mix, kind, &read) {
+                policy.enabled = data.get("autoMix").and_then(Value::as_bool);
+            }
             let bad = matches!(read,Err(e) if e!=2 && e!=3);
             let _ =
                 control.call(&json!({"op":format!("{kind}_load"),"profile":read.ok(),"bad":bad}));
@@ -223,26 +325,82 @@ impl Mixer {
         Self {
             state: Mutex::new(State {
                 control,
+                web_broadcast: enabled("spotifyWebBroadcast"),
+                web_target: None,
+                web_playing: false,
+                global_pulse: enabled("globalPulse"),
+                auto_mix,
                 route: None,
+                check: None,
+                last_check: json!({"state":"idle"}),
             }),
             devices: Mutex::new(Devices::default()),
+            chatbox: Mutex::new(None),
+            discord: Mutex::new(None),
+            web_meter: Mutex::new(Default::default()),
             profile: profile_dir.into(),
             assets: assets.into(),
             supported,
         }
     }
+    fn configure_audio_player(&self, settings: &serde_json::Map<String, Value>) {
+        let mut state = self.state.lock().unwrap();
+        state.web_broadcast = settings.get("spotifyWebBroadcast").and_then(Value::as_bool) == Some(true);
+        state.global_pulse = settings.get("globalPulse").and_then(Value::as_bool) == Some(true);
+        state.apply_web_audio();
+    }
+
+    pub(crate) fn set_web_target(&self, target: Option<runtime::BrowserTarget>) {
+        let mut state = self.state.lock().unwrap();
+        state.web_target = target;
+        state.apply_web_audio();
+    }
+
+    pub(crate) fn set_web_playing(&self, playing: bool) {
+        self.state.lock().unwrap().web_playing = playing;
+    }
+
+    pub(crate) fn attach_chatbox(&self, chatbox: Chatbox) {
+        let mut worker = self.chatbox.lock().unwrap();
+        let path = self.profile.join("studio-preferences.json");
+        let settings = profile::studio_preferences(&path, None, false).unwrap_or_default();
+        drop(worker.take());
+        chatbox.configure(&settings);
+        *worker = Some(chatbox);
+    }
+
+    pub(crate) fn stop_chatbox(&self) {
+        self.chatbox.lock().unwrap().take();
+    }
+
+    pub(crate) fn attach_discord(&self, presence:Presence) {
+        *self.discord.lock().unwrap() = Some(presence);
+    }
+
+    pub(crate) fn stop_discord(&self) {
+        self.discord.lock().unwrap().take();
+    }
+
     pub(crate) fn watch(
         self: &Arc<Self>,
         stop: std::sync::mpsc::Receiver<()>,
+        run_auto_mix: bool,
     ) -> std::thread::JoinHandle<()> {
         let api = Arc::clone(self);
         std::thread::spawn(move || {
-            while matches!(
-                stop.recv_timeout(Duration::from_secs(2)),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-            ) {
+            loop {
+                let wait = api.state.lock().unwrap().check.as_ref()
+                    .map(|test| test.deadline.saturating_duration_since(Instant::now()))
+                    .unwrap_or(Duration::from_secs(2)).min(Duration::from_secs(2));
+                if !matches!(stop.recv_timeout(wait), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) { break; }
+                if run_auto_mix {
+                    api.reconcile_auto_mix();
+                    api.check_active_cable();
+                }
                 let original = {
                     let mut s = api.state.lock().unwrap();
+                    s.apply_web_audio();
+                    if s.check.is_some() { s.check_status(false); }
                     if s.route.is_none() {
                         continue;
                     }
@@ -275,8 +433,113 @@ impl Mixer {
             }
         })
     }
+
+    fn check_active_cable(&self) {
+        if self.state.lock().unwrap().route.is_none() {
+            return;
+        }
+        let mut devices = self.devices.lock().unwrap();
+        if devices.checked.is_some_and(|checked| checked.elapsed() < Duration::from_secs(10)) {
+            return;
+        }
+        let pair = setup_runtime::cable_pair();
+        let unavailable = ["Render", "Capture"].into_iter()
+            .any(|key| {
+                let before = list(&devices.pair, key);
+                let now = list(&pair, key);
+                now.is_empty() || before.iter().any(|id| !now.contains(id))
+            });
+        devices.pair = pair;
+        devices.checked = Some(Instant::now());
+        if unavailable {
+            let mut state = self.state.lock().unwrap();
+            if state.route.is_some() {
+                state.stop(json!("route_interrupted"));
+            }
+        }
+    }
+
+    fn reconcile_auto_mix(&self) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.check.is_some() {
+                state.check_status(false);
+            }
+            if state.check.is_some() || state.route.is_some()
+                || !state.auto_mix.as_ref().is_some_and(AutoMix::due)
+            {
+                return;
+            }
+        }
+        // Serialise with mic choice, pause and private tests. Gain writes can run
+        // during device probes and are reapplied before the route is committed.
+        let mut devices = self.devices.lock().unwrap();
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.check.is_some() || state.route.is_some()
+                || !state.auto_mix.as_ref().is_some_and(AutoMix::due)
+            {
+                return;
+            }
+            state.auto_mix.as_mut().unwrap().status = "checking";
+        }
+        devices.pair = setup_runtime::cable_pair();
+        devices.checked = Some(Instant::now());
+        let render_ids = list(&devices.pair, "Render");
+        let result = if render_ids.is_empty() || list(&devices.pair, "Capture").is_empty() {
+            Err("waiting_cable")
+        } else {
+            self.open_automatic_route(&render_ids)
+        };
+        let mut state = self.state.lock().unwrap();
+        let status = match result {
+            Ok((id, mut route)) => {
+                match state.controls().and_then(|controls| {
+                    route.set_web_audio(state.web_broadcast, state.web_target);
+                    route.configure(controls);
+                    op(&mut state.control, json!({"op":"mic_started","id":id,"managed":true}))
+                }) {
+                    Ok(_) => {
+                        state.route = Some(route);
+                        "live"
+                    }
+                    Err(_) => "retrying",
+                }
+            }
+            Err(reason) => reason,
+        };
+        let policy = state.auto_mix.as_mut().unwrap();
+        policy.status = status;
+        policy.next_attempt = Instant::now() + Duration::from_secs(5);
+    }
+
+    fn open_automatic_route(&self, render: &[String]) -> Result<(String, LiveRoute), &'static str> {
+        let rows = runtime::inputs()?;
+        let id = {
+            let mut state = self.state.lock().unwrap();
+            let selection = state.control.call(&json!({"op":"mic_state","rows":rows}))
+                .map_err(|_| "retrying")?;
+            exact_microphone(&selection).ok_or("waiting_mic")?.to_owned()
+        };
+        let mut controls = {
+            let mut state = self.state.lock().unwrap();
+            if state.control.call(&json!({"op":"gain_get"})).map_err(|_| "retrying")?["readError"] == true {
+                return Err("saved_settings_unreadable");
+            }
+            state.controls().map_err(|_| "retrying")?
+        };
+        // Open the stream silent and apply current gains only when it is committed.
+        controls.flags |= 3;
+        let route = LiveRoute::open(
+            &self.assets.join("libportaudio64bit.dll"), &id, render, controls,
+            self.supported,
+        )?;
+        Ok((id, route))
+    }
     pub(crate) fn shutdown(&self) {
-        self.state.lock().unwrap().stop(Value::Null);
+        let mut state = self.state.lock().unwrap();
+        state.check_status(true);
+        state.stop(Value::Null);
     }
     pub(crate) fn handle(
         &self,
@@ -297,6 +560,9 @@ impl Mixer {
         headers: &[(String, String)],
         payload: NativeBody<'_>,
     ) -> Checked<Reply> {
+        if matches!(path, "/mix/test" | "/mix/discord-presence") && origin != "http://127.0.0.1:41835" {
+            return Err(failure(403, "desktop_required"));
+        }
         if headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("cookie"))
@@ -310,6 +576,23 @@ impl Mixer {
             return Err(failure(503, "saved_settings_unreadable"));
         }
         let token = op(&mut state.control, json!({"op":"token","origin":origin}))?;
+        if path == "/mix/web-peak" {
+            let mut tokens = headers.iter().filter(|(key, _)| key.eq_ignore_ascii_case("X-Lum-Mix-Token"));
+            let provided = tokens.next().map(|(_, value)| value.as_str());
+            if provided.is_none() || provided != token.as_str() || tokens.next().is_some() {
+                return Err(failure(403, "refresh_mix_settings"));
+            }
+            let target = state.web_target.filter(|_| state.global_pulse && state.web_playing);
+            if let Some(target) = target {
+                drop(state);
+                let level = self.web_meter.lock().unwrap().sample(target.pid, target.created);
+                let current = self.state.lock().unwrap();
+                if current.global_pulse && current.web_playing && current.web_target == Some(target) {
+                    if let Some(peak) = level { return Ok((200, json!({"state":"ready", "peak":peak}))); }
+                }
+            }
+            return Ok((200, json!({"state":"no_local_signal"})));
+        }
         let mut body = Value::Null;
         if method == "POST" {
             let provided: Vec<_> = headers
@@ -440,39 +723,48 @@ impl Mixer {
                 let active = route.is_some();
                 let metric = route.map(LiveRoute::metrics);
                 let (source, edition) = route.map_or(("off", None), LiveRoute::source);
+                let broadcast = state.web_broadcast;
                 let snapshot = op(
                     &mut state.control,
                     json!({"op":"duck_state","mixer":true,"active":active,
-                    "present":metric.as_ref().is_some_and(|m|m.music!=0),"reduction":metric.as_ref().map_or(0.,|m|m.reduction),
+                    "present":broadcast && metric.as_ref().is_some_and(|m|m.music!=0),
+                    "reduction":if broadcast {metric.as_ref().map_or(0.,|m|m.reduction)} else {0.},
                     "micMuted":controls.flags&1!=0||controls.mic==0.,"musicMuted":controls.flags&2!=0||controls.music==0.}),
                 )?;
                 Ok((
                     200,
                     object_merge(
                         snapshot,
-                        json!({"token":token,"spotifyCapture":source,"spotifyEdition":edition}),
+                        json!({"token":token,"spotifyCapture":source,"spotifyEdition":edition,
+                            "spotifyPlayer":"web","spotifyWebBroadcast":broadcast}),
                     ),
                 ))
             }
             "/mix/preferences" => {
                 drop(state);
+                // Apply live preference changes in the same order as the saved profile.
+                let worker = self.chatbox.lock().unwrap();
                 let settings = if method == "POST" {
                     let obj = body
                         .as_object()
                         .ok_or_else(|| failure(400, "invalid_preferences"))?;
                     let patch = body["settings"]
                         .as_object()
-                        .filter(|v| !v.is_empty() && profile::valid_studio_settings(v));
-                    if patch.is_none()
-                        || obj.keys().any(|k| k != "settings" && k != "migrate")
+                        .filter(|v| !v.is_empty() && profile::valid_studio_settings(v))
+                        .ok_or_else(|| failure(400, "invalid_preferences"))?;
+                    let migrate = body["migrate"] == true;
+                    if obj.keys().any(|k| k != "settings" && k != "migrate")
                         || body.get("migrate").is_some_and(|x| !x.is_boolean())
+                        || (migrate && patch.keys().any(|key| matches!(
+                            key.as_str(), "vrchatNowPlaying" | "vrchatDestination" | "vrchatOscPort" | "spotifyWebBroadcast"
+                        )))
                     {
                         return Err(failure(400, "invalid_preferences"));
                     }
                     profile::studio_preferences(
                         &self.profile.join("studio-preferences.json"),
-                        patch,
-                        body["migrate"] == true,
+                        Some(patch),
+                        migrate,
                     )
                 } else {
                     profile::studio_preferences(
@@ -482,18 +774,108 @@ impl Mixer {
                     )
                 }
                 .map_err(|_| failure(503, "preferences_unavailable"))?;
-                Ok((200, json!({"settings":settings,"token":token})))
+                self.configure_audio_player(&settings);
+                if let Some(chatbox) = worker.as_ref() {
+                    chatbox.configure(&settings);
+                }
+                Ok((200, json!({
+                    "settings":settings, "token":token, "spotifyWebPlaying":self.state.lock().unwrap().web_playing,
+                    "vrchatChatbox":worker.is_some(), "vrchatChatboxOptions":worker.is_some()
+                })))
+            }
+            "/mix/chatbox-connection" => {
+                drop(state);
+                let worker = self.chatbox.lock().unwrap();
+                let path = self.profile.join("studio-preferences.json");
+                let settings = profile::current_studio_preferences(&path)
+                    .map_err(|_| failure(503, "preferences_unavailable"))?;
+                Ok((200, Chatbox::connection(worker.as_ref(), &settings)))
+            }
+            "/mix/discord-presence" => {
+                drop(state);
+                let mut controller = self.discord.lock().unwrap();
+                let presence = controller.as_mut().ok_or_else(|| failure(503, "discord_unavailable"))?;
+                if method == "POST" {
+                    presence.save(&body).map_err(|(status,reason)| failure(status,reason))?;
+                }
+                Ok((200, presence.snapshot(token)))
             }
             "/mix/mic" => {
                 drop(state);
                 self.mic(origin, body, token)
             }
+            "/mix/test" => {
+                let action = if method == "GET" { "status" } else {
+                    match (body.as_object().map(|fields| fields.len()), body["action"].as_str()) {
+                        (Some(1), Some("start")) => "start",
+                        (Some(2), Some("stop")) if body["id"].is_string() => "stop",
+                        _ => return Err(failure(400, "invalid_settings")),
+                    }
+                };
+                let stop = action == "stop" && state.check.as_ref().is_some_and(|c| Some(c.id.as_str()) == body["id"].as_str());
+                let status = state.check_status(stop);
+                if action != "start" || state.check.is_some() {
+                    return Ok((200, object_merge(status, json!({"token":token}))));
+                }
+                drop(state);
+                self.start_check(token)
+            }
             _ => Err((404, Value::Null)),
         }
+    }
+    fn start_check(&self, token: Value) -> Checked<Reply> {
+        // Match the device-before-state lock ordering of the normal route.
+        let mut devices = self.devices.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        let managed = state.auto_mix.is_some();
+        if state.route.is_some() || state.auto_mix.as_ref().is_some_and(|policy| policy.enabled == Some(true)) {
+            return Err(failure(409, "route_already_active"));
+        }
+        if state.check.is_none() {
+            drop(state);
+            let rows = runtime::inputs().map_err(|code| failure(409, code))?;
+            if devices.checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                devices.pair = setup_runtime::cable_pair();
+                devices.connected = setup_runtime::connected_headsets();
+                devices.checked = Some(Instant::now());
+            }
+            state = self.state.lock().unwrap();
+            let selection = op(&mut state.control, json!({"op":"mic_state","rows":rows,"connected":devices.connected}))?;
+            let mic = (if managed { exact_microphone(&selection) } else { selection["selectedId"].as_str() }).ok_or_else(|| failure(409,
+                if selection["mode"] == "manual" { "selected_input_unavailable" } else { "no_input" }))?;
+            let ids = list(&devices.pair, "Render");
+            let id = crate::private_http::token().ok_or_else(|| failure(503, "test_unavailable"))?;
+            let mut route = LiveRoute::private_check(&self.assets.join("libportaudio64bit.dll"), mic, &ids,
+                state.controls()?, self.supported)
+                .map_err(|code| failure(409, code))?;
+            route.set_web_audio(state.web_broadcast, state.web_target);
+            state.check = Some(PrivateCheck { id, route, deadline: Instant::now() + Duration::from_secs(8), has_cable: !ids.is_empty() });
+        }
+        Ok((200, object_merge(state.check_status(false), json!({"token":token}))))
     }
     fn mic(&self, origin: &str, body: Value, token: Value) -> Checked<Reply> {
         let action = body["action"].as_str().unwrap_or("");
         let mut dev = self.devices.lock().unwrap();
+        let (managed, saved_mic) = {
+            let state = self.state.lock().unwrap();
+            (state.auto_mix.is_some(), state.auto_mix.as_ref().is_some_and(|mix| mix.enabled.is_some()))
+        };
+        if matches!(action, "choose" | "pause" | "resume") {
+            if !managed || origin != "http://127.0.0.1:41835" {
+                return Err(failure(403, "desktop_required"));
+            }
+        } else if managed && !action.is_empty() {
+            return Err(failure(409, "refresh_mix_settings"));
+        }
+        if action == "pause" {
+            self.update_auto_mix(&mut self.state.lock().unwrap(), &body, &[])?;
+        }
+        if matches!(action, "start" | "setup" | "select") {
+            let mut state = self.state.lock().unwrap();
+            if state.check.is_some() && state.check_status(false)["state"] == "running" {
+                return Err(failure(409, "test_in_progress"));
+            }
+        }
         if matches!(action, "release" | "stop") {
             let mut s = self.state.lock().unwrap();
             let error = s.apply_stop_command(origin, &body)?;
@@ -507,11 +889,15 @@ impl Mixer {
                 .checked
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
         {
-            std::thread::scope(|scope| {
-                let headsets = scope.spawn(setup_runtime::connected_headsets);
-                dev.pair = setup_runtime::cable_pair(&self.assets);
-                dev.connected = headsets.join().unwrap_or_default();
-            });
+            dev.pair = setup_runtime::cable_pair();
+            if !managed || matches!(action, "start" | "setup") {
+                dev.connected = setup_runtime::connected_headsets();
+            } else if !saved_mic {
+                // The initial mic suggestion can use attached Windows devices.
+                // Only an explicit device scan should connect to a starting VR runtime.
+                dev.connected = crate::vr_discovery::physical().unwrap_or_default()
+                    .into_iter().collect::<Vec<_>>().join(" ").to_lowercase();
+            }
             dev.checked = Some(Instant::now());
         }
         let rows = match rows {
@@ -528,8 +914,11 @@ impl Mixer {
             }
         };
         let mut s = self.state.lock().unwrap();
+        if matches!(action, "choose" | "resume") {
+            self.update_auto_mix(&mut s, &body, &rows)?;
+        }
         let mut owner = None;
-        if !matches!(action, "" | "release" | "stop") {
+        if !managed && !matches!(action, "" | "release" | "stop") {
             let ready =
                 !list(&dev.pair, "Render").is_empty() && !list(&dev.pair, "Capture").is_empty();
             let no_route = s.route.is_none();
@@ -563,25 +952,28 @@ impl Mixer {
                 }
                 Some("start") => {
                     drop(s);
-                    let alias = setup_runtime::ensure_alias(&self.assets);
+                    let alias = setup_runtime::ensure_alias();
                     dev.alias_error = alias["aliasError"].clone();
                     for key in ["captureName", "captureAlias"] {
                         dev.pair[key] = alias[key].clone();
                     }
                     let mut guard = self.state.lock().unwrap();
-                    let controls = guard.controls()?;
+                    let mut controls = guard.controls()?;
                     drop(guard);
+                    // A preference or gain write can finish during open. Commit using
+                    // the latest source and fader values before either input is audible.
+                    controls.flags |= 3;
                     let route = LiveRoute::open(
                         &self.assets.join("libportaudio64bit.dll"),
                         plan["id"].as_str().unwrap_or(""),
                         &list(&dev.pair, "Render"),
                         controls,
                         self.supported,
-                        lummix_media::lummix_audio_source,
                     );
                     s = self.state.lock().unwrap();
                     match route {
                         Ok(mut r) => {
+                            r.set_web_audio(s.web_broadcast, s.web_target);
                             r.configure(s.controls()?);
                             op(
                                 &mut s.control,
@@ -601,6 +993,52 @@ impl Mixer {
             out["ownerToken"] = owner;
         }
         Ok((status, out))
+    }
+
+    fn update_auto_mix(&self, state: &mut State, body: &Value, rows: &[Value]) -> Checked<()> {
+        let policy = state.auto_mix.as_ref().ok_or_else(|| failure(403, "desktop_required"))?;
+        if policy.revision.is_empty() || body["revision"].as_str() != Some(&policy.revision) {
+            return Err(failure(409, "refresh_mix_settings"));
+        }
+        let action = body["action"].as_str().unwrap_or_default();
+        if action != "pause" && state.check.is_some() && state.check_status(false)["state"] == "running" {
+            return Err(failure(409, "test_in_progress"));
+        }
+        let selection = op(&mut state.control, json!({"op":"mic_state","rows":rows}))?;
+        let id = match action {
+            "choose" => body["id"].as_str().filter(|id| rows.iter().any(|row| row["id"].as_str() == Some(*id))),
+            "resume" => exact_microphone(&selection),
+            "pause" => selection["savedId"].as_str(),
+            _ => None,
+        }.filter(|id| !id.is_empty()).ok_or_else(|| failure(409, "selected_input_unavailable"))?;
+        let enabled = match action {
+            "pause" => false,
+            "resume" => true,
+            _ => state.auto_mix.as_ref().unwrap().enabled != Some(false),
+        };
+        let mut next = AutoMix::new(Some(enabled));
+        if next.revision.is_empty() {
+            return Err(failure(503, "settings_not_saved"));
+        }
+        let settings = json!({"schema":1,"id":id,"autoMix":enabled});
+        if action == "pause" {
+            state.stop(Value::Null);
+            // A failed disk write still stops the microphone for this session.
+            // Keep the revision so the UI can retry the same pause.
+            let current = state.auto_mix.as_mut().unwrap();
+            current.enabled = Some(false);
+            current.status = "pause_not_saved";
+        }
+        if profile::save_profile(&self.profile.join("microphone-input.json"), settings.as_object().unwrap()).is_err() {
+            return Err(failure(503, if action == "pause" { "pause_not_saved" } else { "settings_not_saved" }));
+        }
+        if action == "choose" && selection["savedId"] != id {
+            state.stop(Value::Null);
+        }
+        op(&mut state.control, json!({"op":"mic_load","profile":settings,"bad":false}))?;
+        next.status = if enabled { "checking" } else { "waiting_cable" };
+        state.auto_mix = Some(next);
+        Ok(())
     }
     fn snapshot(
         s: &mut State,
@@ -623,6 +1061,12 @@ impl Mixer {
         if !error.is_null() {
             selected["error"] = error;
         }
+        if let Some(policy) = &s.auto_mix {
+            selected["autoMix"] = json!({
+                "status": if policy.status == "pause_not_saved" { policy.status } else { policy.status(route.is_some()) },
+                "revision":policy.revision,
+            });
+        }
         let ms = |s: f64| (s * 10000.).round() / 10.;
         Ok((
             status,
@@ -632,6 +1076,7 @@ impl Mixer {
             "cableReady":!list(&d.pair,"Capture").is_empty()&&!list(&d.pair,"Render").is_empty(),
             "captureName":d.pair["captureName"],"captureAlias":d.pair["captureAlias"].as_str().unwrap_or("unavailable"),
             "aliasError":d.alias_error,"spotifyCapture":source,"spotifyEdition":edition,"micRms":route.map(|r|r.metrics().rms.clamp(0.,1.)),
+            "spotifyPlayer":"web","spotifyWebBroadcast":s.web_broadcast,
             "latencyMode":latency.map(|(m,_)|m),"latencyMs":latency.map(|(_,l)|json!({"input":ms(l[0]),"output":ms(l[1])}))}),
             ),
         ))
@@ -716,6 +1161,228 @@ mod tests {
         let (status, response) = get(mixer, "/mix/gains", origin);
         assert_eq!(status, 200);
         response["token"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn pulse_requires_its_origin_token_and_a_registered_playing_web_source() {
+        let fixture = Profile::new();
+        let mixer = fixture.open();
+        let auth = token(&mixer, ORIGIN);
+        let request = |origin, fields: &[(&str, &str)]| {
+            mixer.handle("GET", "/mix/web-peak", origin, &headers(fields), NativeBody { bytes: &[], oversized: false })
+        };
+        let header = [("X-Lum-Mix-Token", auth.as_str())];
+        assert_eq!(request(ORIGIN, &[]).0, 403);
+        assert_eq!(request(OTHER, &header).0, 403);
+        assert_eq!(request(ORIGIN, &header), (200, json!({"state":"no_local_signal"})));
+        mixer.set_web_playing(true);
+        mixer.configure_audio_player(json!({"globalPulse":true}).as_object().unwrap());
+        assert_eq!(request(ORIGIN, &header), (200, json!({"state":"no_local_signal"})));
+    }
+
+    #[test]
+    fn chatbox_options_validate_atomic_patches_and_recover_legacy_consent_safely() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let fixture = Profile::new();
+        let path = fixture.0.join("studio-preferences.json");
+        let legacy = json!({"settings":{"vrchatNowPlaying":true,"snap":5}});
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let mixer = fixture.open();
+        let route = "/mix/preferences";
+        let (status, initial) = get(&mixer, route, ORIGIN);
+        assert_eq!(status, 200);
+        let mut upgraded = legacy["settings"].clone();
+        upgraded["spotifyPlayer"] = json!("web");
+        assert_eq!(initial["settings"], upgraded);
+        assert_eq!(initial["vrchatChatboxOptions"], false);
+        let fields = [
+            ("Content-Type", "application/json"),
+            ("X-Lum-Mix-Token", initial["token"].as_str().unwrap()),
+        ];
+        let save = |request: Value| {
+            post(
+                &mixer,
+                route,
+                ORIGIN,
+                &fields,
+                &serde_json::to_vec(&request).unwrap(),
+            )
+        };
+        let patch = json!({"vrchatOscPort":65535,"vrchatDestination":"relay","vrchatUpdateSeconds":5,
+            "vrchatRepeatSeconds":300,"vrchatClearOnPause":false,"vrchatMusicNote":false,
+            "vrchatCaptionFormat":"custom-3","vrchatTemplate1":"{title}\r\n{artist}",
+            "vrchatTemplate2":"🎵".repeat(150),"vrchatTemplate3":"{artist} / {title}"});
+        let (status, saved) = save(json!({"settings":patch}));
+        assert_eq!(status, 200);
+        assert_eq!(saved["settings"]["vrchatNowPlaying"], true);
+        for (key, value) in patch.as_object().unwrap() {
+            assert_eq!(&saved["settings"][key], value);
+        }
+        let saved_bytes = fs::read(&path).unwrap();
+        let bad_patch = br#"{"settings":{"vrchatNowPlaying":false}}"#;
+        assert_eq!(
+            post(&mixer, route, ORIGIN, &fields[..1], bad_patch),
+            failure(403, "refresh_settings")
+        );
+        assert_eq!(
+            post(&mixer, route, OTHER, &fields, bad_patch),
+            failure(403, "refresh_settings")
+        );
+        for (key, value) in [
+            ("vrchatOscPort", json!(0)),
+            ("vrchatOscPort", json!(65536)),
+            ("vrchatOscPort", json!("9000")),
+            ("vrchatDestination", json!("remote")),
+            ("vrchatCaptionFormat", json!("custom-4")),
+            ("vrchatUpdateSeconds", json!(4)),
+            ("vrchatUpdateSeconds", json!(121)),
+            ("vrchatUpdateSeconds", json!(10.5)),
+            ("vrchatRepeatSeconds", json!(14)),
+            ("vrchatRepeatSeconds", json!(301)),
+            ("vrchatRepeatSeconds", json!(-1)),
+            ("vrchatMusicNote", json!(1)),
+            ("vrchatClearOnPause", json!("false")),
+            ("vrchatTemplate1", json!(true)),
+            ("vrchatTemplate2", json!("🎵".repeat(151))),
+            ("vrchatTemplate2", json!(" \n ")),
+            ("vrchatTemplate3", json!((["one"; 10].join("\r\n")))),
+            ("vrchatTemplate3", json!("\u{202e}")),
+        ] {
+            let mut mixed = json!({"settings":{"snap":10}});
+            mixed["settings"][key] = value;
+            assert_eq!(save(mixed), failure(400, "invalid_preferences"), "{key}");
+        }
+        for key in ["vrchatNowPlaying", "vrchatDestination", "vrchatOscPort"] {
+            let mut migration = json!({"migrate":true,"settings":{}});
+            migration["settings"][key] = saved["settings"][key].clone();
+            assert_eq!(save(migration), failure(400, "invalid_preferences"));
+        }
+        {
+            let _busy = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(fixture.0.join(".settings-lock"))
+                .unwrap();
+            assert_eq!(
+                save(json!({"settings":{"vrchatNowPlaying":false,"vrchatRepeatSeconds":0}})),
+                failure(503, "preferences_unavailable")
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), saved_bytes);
+        assert_eq!(
+            get(&fixture.open(), route, ORIGIN).1["settings"],
+            saved["settings"]
+        );
+        fs::write(&path, b"corrupt").unwrap();
+        let (status, recovered) = get(&mixer, route, ORIGIN);
+        assert_eq!(status, 200);
+        let mut expected = saved["settings"].clone();
+        expected["vrchatNowPlaying"] = json!(false);
+        assert_eq!(recovered["settings"], expected);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["settings"],
+            expected
+        );
+    }
+
+    #[test]
+    fn automatic_mix_consent_pause_and_stale_controls_survive_host_restart() {
+        let profile = Profile::new();
+        let path = profile.0.join("microphone-input.json");
+        let legacy = json!({"schema":1,"id":"desk"});
+        profile::save_profile(&path, legacy.as_object().unwrap()).unwrap();
+        let open = || Mixer::for_host(&profile.0, &profile.0, true, true);
+        let rows = [json!({"id":"desk", "name":"Desk"}), json!({"id":"headset", "name":"Headset"})];
+        let mixer = open();
+        let mut state = mixer.state.lock().unwrap();
+        let policy = state.auto_mix.as_ref().unwrap();
+        assert_eq!(policy.status(false), "choose_mic");
+        assert!(!policy.due());
+        let first = policy.revision.clone();
+        mixer.update_auto_mix(&mut state, &json!({"action":"choose","id":"desk","revision":first}), &rows).unwrap();
+        assert!(state.auto_mix.as_ref().unwrap().due());
+        let armed = state.auto_mix.as_ref().unwrap().revision.clone();
+        mixer.update_auto_mix(&mut state, &json!({"action":"pause","revision":armed}), &[]).unwrap();
+        assert_eq!(state.auto_mix.as_ref().unwrap().status(false), "paused");
+        assert_eq!(mixer.update_auto_mix(&mut state, &json!({"action":"resume","revision":armed}), &rows),
+            Err(failure(409, "refresh_mix_settings")));
+        drop(state);
+        let reopened = open();
+        let mut state = reopened.state.lock().unwrap();
+        let revision = state.auto_mix.as_ref().unwrap().revision.clone();
+        assert_eq!(state.auto_mix.as_ref().unwrap().status(false), "paused");
+        assert!(!state.auto_mix.as_ref().unwrap().due());
+        assert_eq!(reopened.update_auto_mix(&mut state, &json!({"action":"resume","revision":revision}), &rows[1..]),
+            Err(failure(409, "selected_input_unavailable")));
+        reopened.update_auto_mix(&mut state, &json!({"action":"choose","id":"headset","revision":revision}), &rows).unwrap();
+        assert_eq!(state.auto_mix.as_ref().unwrap().status(false), "paused");
+        let revision = state.auto_mix.as_ref().unwrap().revision.clone();
+        reopened.update_auto_mix(&mut state, &json!({"action":"resume","revision":revision}), &rows).unwrap();
+        assert!(state.auto_mix.as_ref().unwrap().due());
+        drop(state);
+        let reopened = open();
+        assert!(reopened.state.lock().unwrap().auto_mix.as_ref().unwrap().due());
+
+        // The mirrored active policy must never restart the mic if the current
+        // settings are missing or corrupt.
+        fs::write(path, b"corrupt").unwrap();
+        assert!(!open().state.lock().unwrap().auto_mix.as_ref().unwrap().due());
+        let legacy_helper = profile.open();
+        let body = json!({"action":"choose","id":"desk","revision":first});
+        assert_eq!(legacy_helper.mic(ORIGIN, body.clone(), Value::Null),
+            Err(failure(403, "desktop_required")));
+        assert_eq!(reopened.mic(OTHER, body, Value::Null), Err(failure(403, "desktop_required")));
+    }
+
+    #[test]
+    fn automatic_mix_keeps_the_exact_saved_microphone() {
+        assert_eq!(exact_microphone(&json!({"savedId":"desk","selectedId":"desk"})), Some("desk"));
+        assert_eq!(exact_microphone(&json!({"savedId":"desk","selectedId":"headset"})), None);
+        assert_eq!(exact_microphone(&json!({"savedId":null,"selectedId":"headset"})), None);
+    }
+
+    #[test]
+    fn picker_applies_only_confirmed_writes_and_preserves_consent_gains_and_mic_across_restart() {
+        let fixture = Profile::new();
+        let mic_path = fixture.0.join("microphone-input.json");
+        let mic = br#"{"schema":1,"id":"chosen-mic","autoMix":true}"#;
+        fs::write(&mic_path, mic).unwrap();
+        let managed = || Mixer::for_host(&fixture.0, &fixture.0, false, true);
+        let mixer = managed();
+        let auth = token(&mixer, ORIGIN);
+        let fields = [("X-Lum-Mix-Token", auth.as_str()), ("Content-Type", "application/json")];
+        assert_eq!(post(&mixer, "/mix/gains", ORIGIN, &fields,
+            br#"{"micGain":140,"musicGain":65,"micMuted":true,"musicMuted":false}"#).0, 200);
+        let gains_path = fixture.0.join("output-gains.json");
+        let stored_gains = fs::read(&gains_path).unwrap();
+        let original = mixer.state.lock().unwrap().auto_mix.as_ref().unwrap().revision.clone();
+        assert!(!mixer.state.lock().unwrap().web_broadcast);
+        for broadcast in [true, false, true] {
+            let patch = serde_json::to_vec(&json!({"settings":{"spotifyWebBroadcast":broadcast}})).unwrap();
+            assert_eq!(post(&mixer, "/mix/preferences", ORIGIN, &fields, &patch).0, 200);
+            let (status, next) = get(&mixer, "/mix/duck", ORIGIN);
+            assert_eq!(status, 200);
+            assert_eq!(next["spotifyPlayer"], "web");
+            assert_eq!(next["spotifyWebBroadcast"], broadcast);
+            let mut s = mixer.state.lock().unwrap();
+            assert_eq!(s.auto_mix.as_ref().unwrap().revision, original);
+            let controls = s.controls().unwrap();
+            assert_eq!((controls.mic, controls.music, controls.flags & 3), (1.4, 0.65, 1));
+            drop(s);
+            assert_eq!(fs::read(&mic_path).unwrap(), mic);
+            assert_eq!(fs::read(&gains_path).unwrap(), stored_gains);
+            assert_eq!(managed().state.lock().unwrap().web_broadcast, broadcast);
+        }
+        assert_eq!(post(&mixer, "/mix/preferences", ORIGIN, &fields,
+            br#"{"settings":{"spotifyWebBroadcast":false,"snap":99}}"#).0, 400);
+        assert_eq!(post(&mixer, "/mix/preferences", ORIGIN, &fields,
+            br#"{"settings":{"spotifyWebBroadcast":true},"migrate":true}"#).0, 400);
+        assert!(mixer.state.lock().unwrap().web_broadcast);
+        fs::write(fixture.0.join("studio-preferences.json"), b"broken").unwrap();
+        let broken = managed();
+        let s = broken.state.lock().unwrap();
+        assert!(!s.web_broadcast);
+        assert_eq!(s.auto_mix.as_ref().unwrap().enabled, Some(true));
     }
 
     #[test]
@@ -816,6 +1483,9 @@ mod tests {
         for input in [
             br#"{"settings":{"snap":5,"sna\u0070":10}}"#.as_slice(),
             br#"{"settings":{"closeToTray":null}}"#.as_slice(),
+            br#"{"settings":{"spotifyWebSleep":"true"}}"#.as_slice(),
+            br#"{"settings":{"spotifyWebSleep":1}}"#.as_slice(),
+            br#"{"settings":{"spotifyWebMemorySaver":"false"}}"#.as_slice(),
             br#"{"settings":{"snap":{"extra":1,"extra":2}}}"#.as_slice(),
         ] {
             assert_eq!(
@@ -921,7 +1591,7 @@ mod tests {
                 "/mix/preferences",
                 ORIGIN,
                 &update,
-                br#"{"settings":{"snap":10,"closeToTray":false}}"#
+                br#"{"settings":{"snap":10,"closeToTray":false,"spotifyWebSleep":true}}"#
             )
             .0,
             200
@@ -932,7 +1602,7 @@ mod tests {
                 "/mix/preferences",
                 ORIGIN,
                 &update,
-                br#"{"settings":{"snap":20,"globalPulse":true},"migrate":true}"#
+                br#"{"settings":{"snap":20,"globalPulse":true,"spotifyWebSleep":false},"migrate":true}"#
             )
             .0,
             200
@@ -957,7 +1627,7 @@ mod tests {
         assert_eq!(get(&restored, "/mix/duck", ORIGIN).1["enabled"], false);
         assert_eq!(
             get(&restored, "/mix/preferences", ORIGIN).1["settings"],
-            json!({"snap":10,"globalPulse":true,"closeToTray":false})
+            json!({"snap":10,"globalPulse":true,"closeToTray":false,"spotifyWebSleep":true,"spotifyPlayer":"web"})
         );
         let mut state = restored.state.lock().unwrap();
         let mic = state

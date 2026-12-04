@@ -23,7 +23,7 @@
     return kind === 1 ? null : data();
   }
 
-  const preferenceKeys = ['sounds','followTheme','dark','companion','globalPulse','closeToTray','snap','background','image'];
+  const preferenceKeys = ['sounds','followTheme','dark','companion','globalPulse','closeToTray','snap','background','image','spotifyWebSleep','spotifyWebMemorySaver','spotifyWebBroadcast','spotifyLibraryReturnSeconds','reducedMotionBeatGlow'];
   const mask = values => preferenceKeys.reduce((bits,key,index) =>
     Object.hasOwn(values,key) ? bits | (1 << index) : bits, 0);
   const keysIn = bits => preferenceKeys.filter((_,index) => bits & (1 << index));
@@ -89,8 +89,54 @@
     };
   }
 
+  function chatbox(wasm) {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
+    // In Unicode mode this range matches only unpaired surrogates.
+    const loneSurrogate = /[\uD800-\uDFFF]/u;
+
+    function write(values) {
+      if (values.some(value => typeof value !== 'string' || loneSurrogate.test(value))) return null;
+      const fields = values.map(value => encoder.encode(value));
+      const total = fields.reduce((length, field) => length + field.length, 0);
+      if (total > 0xffffffff) return null;
+      const pointer = wasm.chatbox_buffer(total) >>> 0;
+      if (!pointer) return null;
+      const destination = new Uint8Array(wasm.memory.buffer, pointer, total);
+      let offset = 0;
+      for (const field of fields) {
+        destination.set(field, offset);
+        offset += field.length;
+      }
+      return fields.map(field => field.length);
+    }
+
+    function read(length) {
+      if (!length) return null;
+      return decoder.decode(new Uint8Array(wasm.memory.buffer, wasm.chatbox_output() >>> 0, length));
+    }
+
+    return {
+      caption(title, artist = '', layout = 'title-artist', musicNote = true, template = '', elapsed, duration) {
+        if (typeof musicNote !== 'boolean') return null;
+        const lengths = write([title, artist, layout, template]);
+        if (!lengths) return null;
+        return read(wasm.chatbox_format(lengths[0], lengths[1], lengths[2], musicNote,
+          Number.isFinite(elapsed) ? elapsed : NaN, Number.isFinite(duration) ? duration : NaN));
+      },
+      validTemplate(template) {
+        return Boolean(write([template]) && wasm.chatbox_valid_template());
+      },
+      defaultTemplate(slot) {
+        if (!Number.isSafeInteger(slot) || slot < 1 || slot > 3) return null;
+        return read(wasm.chatbox_default_template(slot));
+      },
+    };
+  }
+
   window.LumControls = core.then(wasm => ({
     appearance: appearance(wasm),
+    chatbox: chatbox(wasm),
     slider: (min, max, preference, depth, value, key) =>
       wasm.slider_value(min, max, preference, depth, value, Object.hasOwn(keys, key) ? keys[key] : 0),
     handlesKey: key => Object.hasOwn(keys, key),

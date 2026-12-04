@@ -37,6 +37,8 @@ function paint(){
   const doc = canvas.contentDocument;
   if(!doc?.body) return;
   const root = doc.documentElement;
+  const previewTools = doc.querySelector('.settings-lab');
+  if (previewTools) previewTools.hidden = installed;
   if(root.dataset.boardView!==config.view){root.dataset.boardView=config.view;doc.dispatchEvent(new Event('lum-view'));}
   let skin = doc.getElementById('board-design-overrides');
   if(!skin){skin = doc.createElement('style');skin.id = 'board-design-overrides';doc.head.append(skin);}
@@ -96,6 +98,9 @@ canvas.addEventListener('load',()=>{ selectView(config.view);sendTheme();canvas.
 async function refresh(){
   if(document.hidden || Date.now()-lastAttempt < 750) return;
   lastAttempt=Date.now();
+  // Store assets are fixed for the lifetime of the window. Keep the wrist
+  // connection retry, but avoid fetching and parsing the mixer every 1.8 s.
+  if(installed && lastSource){listen();return;}
   try{
     const response=await fetch(previewFile,{cache:'no-store'});
     if(!response.ok) throw new Error();
@@ -106,5 +111,5 @@ async function refresh(){
   listen();
 }
 updateNavigation();persist();refresh();
-setInterval(refresh,1800);
+setInterval(refresh,installed ? 15000 : 1800);
 document.addEventListener('visibilitychange',refresh);

@@ -16,7 +16,7 @@ on:
         description: SHA-256 printed by that build when testing a candidate
         type: string
       first_driver:
-        description: Exercise the first-time VB-CABLE and standard-user Spotify installs on the disposable Windows VM
+        description: Exercise first-time VB-CABLE setup and, for legacy releases, the standard-user Spotify Desktop install
         type: boolean
         default: false
       upgrade_from:
@@ -97,6 +97,8 @@ jobs:
           "$source $env:RELEASE_TAG — SHA-256 $actual — Authenticode $signature" >> $env:GITHUB_STEP_SUMMARY
           "ref=$ref" >> $env:GITHUB_OUTPUT
           "runtime=$(($version -ge [version]'1.0.5').ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          $playerSmoke = if ($version -ge [version]'1.0.16') { 'web' } elseif ($version -ge [version]'1.0.9') { 'desktop' } else { 'none' }
+          "playerSmoke=$playerSmoke" >> $env:GITHUB_OUTPUT
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         if: steps.package.outputs.runtime == 'true'
@@ -150,6 +152,7 @@ jobs:
         env:
           VERIFY_RUNTIME: ${{ steps.package.outputs.runtime }}
           FIRST_DRIVER: ${{ inputs.first_driver }}
+          PLAYER_SMOKE: ${{ steps.package.outputs.playerSmoke }}
         run: |
           $version = $env:RELEASE_TAG.Substring(1)
           if ([version]$version -ge [version]'1.0.7') {
@@ -177,15 +180,27 @@ jobs:
               python -B windows/tests/test_runtime.py --installed-exe $exe
               if ($LASTEXITCODE -ne 0) { throw 'Installed runtime verification failed.' }
               $report = Get-Content -Raw -LiteralPath .build/qa/verified-runtime.json | ConvertFrom-Json
-              if ($report.mediaCapabilities -notcontains 'spotify-process-mix-v1') { throw 'Installed process capture capability is missing.' }
-              "Checked the source content and byte-exact HTTP responses of $($report.studioAssetsExact) installed studio assets. Spotify status was $($report.spotify.state) and capture was $($report.readOnlyMic.spotifyCapture)." >> $env:GITHUB_STEP_SUMMARY
+              "Checked the source content and byte-exact HTTP responses of $($report.studioAssetsExact) installed Studio assets." >> $env:GITHUB_STEP_SUMMARY
+              if ($env:PLAYER_SMOKE -eq 'web') {
+                $first = $report.firstRunWebPlayer
+                if ($first.player -ne 'web' -or $first.processCaptureSupported -ne $true -or $first.sharing -ne $false -or $first.routeActive -ne $false -or
+                    $first.capture -ne 'off' -or $first.libraryControlServed -ne $true -or $first.retiredEndpointsChecked -ne 4) {
+                  throw 'The installed Web Player failed its fresh-profile checks.'
+                }
+                'The installed Library control is available. A new profile selects the Web Player with capture, routing and sharing off. All retired player endpoints are unavailable.' >> $env:GITHUB_STEP_SUMMARY
+              } else {
+                if ($report.mediaCapabilities -notcontains 'spotify-process-mix-v1') { throw 'Installed legacy process capture capability is missing.' }
+                "Legacy Spotify status was $($report.spotify.state) and capture was $($report.readOnlyMic.spotifyCapture)." >> $env:GITHUB_STEP_SUMMARY
+              }
               if ($report.studioAssetsWithDifferentLineEndings) {
                 "$($report.studioAssetsWithDifferentLineEndings.Count) assets differed from the checkout only in line endings." >> $env:GITHUB_STEP_SUMMARY
               }
-              if ($report.spotifyArtworkPixels) {
-                "Spotify artwork decoded at $($report.spotifyArtworkPixels -join ' × ') pixels." >> $env:GITHUB_STEP_SUMMARY
-              } else {
-                'The runner returned no Spotify artwork to decode.' >> $env:GITHUB_STEP_SUMMARY
+              if ($env:PLAYER_SMOKE -ne 'web') {
+                if ($report.spotifyArtworkPixels) {
+                  "Spotify artwork decoded at $($report.spotifyArtworkPixels -join ' × ') pixels." >> $env:GITHUB_STEP_SUMMARY
+                } else {
+                  'The runner returned no Spotify artwork to decode.' >> $env:GITHUB_STEP_SUMMARY
+                }
               }
             } else {
               $verifier = Start-Process -FilePath $exe -ArgumentList 'verify-vendor' -WindowStyle Hidden -Wait -PassThru
@@ -327,13 +342,11 @@ jobs:
             'Each uninstall preserved app settings, gains, and their backup byte for byte. The final cycle restored a corrupt primary settings file from backup.' >> $env:GITHUB_STEP_SUMMARY
           }
 
-      - name: Install Spotify from the desktop setup control as a new standard user
-        if: ${{ !cancelled() && inputs.first_driver && steps.package.outcome == 'success' }}
+      - name: Verify legacy Spotify Desktop setup as a new standard user
+        if: ${{ !cancelled() && inputs.first_driver && steps.package.outputs.playerSmoke == 'desktop' && steps.package.outcome == 'success' }}
         run: |
           $version = $env:RELEASE_TAG.Substring(1)
-          if ([version]$version -ge [version]'1.0.9') {
-            ./windows/tests/verify_first_spotify.ps1 -Version $version -Setup (Join-Path $env:RUNNER_TEMP 'lummix-release/Lummix.Setup.exe')
-          }
+          ./windows/tests/verify_first_spotify.ps1 -Version $version -Setup (Join-Path $env:RUNNER_TEMP 'lummix-release/Lummix.Setup.exe')
 
       - name: Open the mixer from the Desktop and Start menu
         if: inputs.upgrade_from != ''

@@ -94,6 +94,10 @@ pub fn valid_profile(kind: &str, data: &Value) -> bool {
                 && data
                     .get("id")
                     .is_some_and(|id| id.is_null() || id.is_string())
+                && data.get("autoMix").is_none_or(|enabled| {
+                    enabled.is_boolean()
+                        && data["id"].as_str().is_some_and(|id| !id.is_empty())
+                })
         }
         "duck" => valid_duck(data),
         _ => false,
@@ -116,6 +120,9 @@ fn valid_mic(body: &Value) -> bool {
         }
         "stop" => fields.len() == 1,
         "release" => fields.len() == 2 && body["ownerToken"].is_string(),
+        "choose" => fields.len() == 3 && body["revision"].is_string()
+            && body["id"].as_str().is_some_and(|id| !id.is_empty() && id.chars().take(129).count() <= 128),
+        "pause" | "resume" => fields.len() == 2 && body["revision"].is_string(),
         _ => false,
     }
 }
@@ -419,6 +426,12 @@ impl ControlState {
 
     fn mic_started(&mut self, input: &Value) -> Result<(), &'static str> {
         let id = input["id"].as_str().ok_or("invalid_settings")?;
+        if input["managed"] == true {
+            self.mic.active = Some(id.to_owned());
+            self.mic.error = Value::Null;
+            self.mic.owner = None;
+            return Ok(());
+        }
         let origin = input["origin"].as_str().ok_or("invalid_settings")?;
         let source_token = input["token"].as_str().ok_or("invalid_settings")?;
         let owner = input["ownerToken"].as_str().ok_or("invalid_settings")?;

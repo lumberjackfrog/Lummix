@@ -481,6 +481,16 @@ mod tests {
         let state: Value = serde_json::from_slice(&first.body).unwrap();
         let auth = ("X-Lum-Mix-Token", state["token"].as_str().unwrap());
         let mime = ("Content-Type", "application/json");
+        let passive = request(port, "GET", "/mix/test", &good, &[]);
+        assert_eq!(passive.status, 200);
+        assert_eq!(serde_json::from_slice::<Value>(&passive.body).unwrap()["state"], "idle");
+        let stop = br#"{"action":"stop","id":"stale"}"#;
+        assert_eq!(request(port, "POST", "/mix/test", &[good[0],good[1],mime], stop).status, 403);
+        assert_eq!(request(port, "GET", "/mix/test", &[good[0],("Origin","null")], &[]).status, 403);
+        assert_eq!(request(port, "POST", "/mix/test", &[good[0],good[1],auth,mime], br#"{"action":"stop"}"#).status, 400);
+        let idle = request(port, "POST", "/mix/test", &[good[0],good[1],auth,mime], stop);
+        assert_eq!(idle.status, 200);
+        assert_eq!(serde_json::from_slice::<Value>(&idle.body).unwrap()["state"], "idle");
         for gzip in [true, false] {
             let encoding = if gzip { "gzip" } else { "deflate" };
             let encoded = compress(br#"{"micGain":71.25}"#, gzip);

@@ -17,7 +17,8 @@
     if(find('duck-live-state'))find('duck-live-state').textContent=captions.unavailable;
     return;
   }
-  const label=s=>s.state==='ducking'?'Speaking · −'+Math.round(s.reductionDb)+' dB':captions[s.state]||captions.unavailable;
+  const label=s=>s.spotifyCapture==='personal_only'?'Mic-only mix · music ducking is idle.':
+    s.state==='ducking'?'Speaking · −'+Math.round(s.reductionDb)+' dB':captions[s.state]||captions.unavailable;
   function draw(){
     const known=duck.online();
     const capture={state:current?.spotifyCapture||'unknown',edition:current?.spotifyEdition||null};

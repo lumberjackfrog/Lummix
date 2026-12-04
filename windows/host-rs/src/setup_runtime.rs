@@ -9,9 +9,8 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     net::Ipv4Addr,
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, process::CommandExt},
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     ptr::null,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -22,7 +21,6 @@ use std::{
 };
 use windows_sys::Win32::{
     Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE},
-    System::Threading::CREATE_NO_WINDOW,
 };
 
 const MEMBERS: [(&str, usize, &str); 31] = include!("cable_members.in");
@@ -40,63 +38,21 @@ fn display(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-fn powershell(data: &Path, script: &str, folder: Option<&Path>) -> Result<Value, String> {
-    let directory =
-        PathBuf::from(env::var_os("SystemRoot").ok_or("Windows system directory is unavailable")?)
-            .join("System32/WindowsPowerShell/v1.0");
-    let source = fs::read_to_string(data.join(script)).map_err(display)?;
-    let mut command = Command::new(directory.join("powershell.exe"));
-    command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
-    if let Some(folder) = folder {
-        command
-            .arg(format!("& {{\n{source}\n}} -Folder $env:LUM_CABLE_FOLDER"))
-            .env("LUM_CABLE_FOLDER", folder);
-    } else {
-        command.arg(source);
+fn windows_pair() -> Value {
+    let marker = marker();
+    let remembered = marker.with_file_name("verified-cable.json");
+    // Reboot continuation needs a fresh boot identity, even when both endpoints are active.
+    if !marker.exists() && !resume_path().exists() {
+        if let Some(pair) = cable::remembered_pair(&remembered) { return pair; }
     }
-    command.env("PSModulePath", directory.join("Modules"));
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(display)?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("Could not read Windows probe output")?;
-    let drain = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.take(262_145).read_to_end(&mut bytes).map(|_| bytes)
-    });
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let success = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(40)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-        }
-    };
-    let bytes = drain
-        .join()
-        .map_err(|_| "Could not read Windows probe output")?
-        .map_err(display)?;
-    if !success || bytes.len() > 262_144 {
-        return Err("Windows cable evidence is unavailable".into());
-    }
-    serde_json::from_slice(&bytes).map_err(display)
-}
-
-fn windows_pair(data: &Path) -> Value {
-    powershell(data, "cable_setup_status.ps1", None)
-        .ok()
+    let pair = crate::cable_evidence::snapshot()
         .and_then(cable::qualified_live)
-        .unwrap_or_else(|| json!({}))
+        .unwrap_or_else(|| json!({}));
+    if pair["state"] == "ready" && pair["signed"] == true {
+        let ids = &pair["endpointIds"];
+        let _ = write_marker(&remembered, ids);
+    }
+    pair
 }
 
 fn marker() -> PathBuf {
@@ -111,6 +67,9 @@ fn marker() -> PathBuf {
 // that marker but must never consume the user's request to finish setup.
 fn resume_path() -> PathBuf {
     marker().with_file_name("setup-resume.json")
+}
+fn defaults_path() -> PathBuf {
+    marker().with_file_name("windows-audio-before-cable.json")
 }
 
 fn read_resume() -> Option<Value> {
@@ -156,13 +115,13 @@ pub fn clear_resume(exe: &Path) {
     let _ = fs::remove_file(resume_path());
 }
 
-pub fn resume_login(exe: &Path, data: &Path) -> bool {
+pub fn resume_login(exe: &Path) -> bool {
     let Some(pending) = read_resume() else {
         clear_resume(exe);
         return false;
     };
     // A sign-out without rebooting must neither open the mixer nor lose the intent.
-    resume_boot(&pending, &windows_pair(data)["boot"]) != ResumeBoot::Same
+    resume_boot(&pending, &windows_pair()["boot"]) != ResumeBoot::Same
 }
 
 fn needs_restart(boot: &Value, clear_expired: bool) -> bool {
@@ -196,8 +155,8 @@ fn capture_label(ids: &Value) -> Value {
     }
 }
 
-pub fn cable_pair(data: &Path) -> Value {
-    let probe = windows_pair(data);
+pub fn cable_pair() -> Value {
+    let probe = windows_pair();
     if needs_restart(&probe["boot"], false) {
         return json!({"error":"cable_restart_needed"});
     }
@@ -213,14 +172,14 @@ pub fn cable_pair(data: &Path) -> Value {
     Value::Object(pair)
 }
 
-fn endpoint_worker(data: &Path, id: &str) -> usize {
-    let mut ids = cable_pair(data);
+fn endpoint_worker(id: &str) -> usize {
+    let mut ids = cable_pair();
     ids["workerId"] = json!(id);
     alias_call(2, &ids).map(|_| 0).unwrap_or_else(|error| error)
 }
 
-pub fn ensure_alias(data: &Path) -> Value {
-    let ids = cable_pair(data);
+pub fn ensure_alias() -> Value {
+    let ids = cable_pair();
     let before = alias_call(0, &ids);
     let mut result =
         json!({"captureName":null,"captureAlias":"unavailable","aliasError":"name_unavailable"});
@@ -366,19 +325,19 @@ fn exact_members(source: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn verify(data: &Path, folder: &Path) -> Result<Value, String> {
-    let proof = powershell(data, "cable_setup_install.ps1", Some(folder))?;
-    if !cable::trusted_signatures(&proof) {
-        return Err("VB-AUDIO installer or Microsoft driver catalog signature failed".into());
-    }
-    Ok(proof)
-}
-
-fn prepare(data: &Path) -> Result<Bundle, String> {
+fn prepare() -> Result<Bundle, String> {
     let bytes = crate::release_feed::vendor_archive()
         .map_err(|_| "Could not download the official VB-CABLE driver")?;
+    stage_archive(&bytes)
+}
+
+fn stage_archive(bytes: &[u8]) -> Result<Bundle, String> {
     if !unsafe { cable::lummix_cable_pinned_bytes(false, bytes.as_ptr(), bytes.len()) } {
         return Err("The VB-Audio download differs from the reviewed driver".into());
+    }
+    let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes)).map_err(display)?;
+    if zip.len() != MEMBERS.len() {
+        return Err("Unexpected VB-CABLE package contents".into());
     }
     let suffix = private_http::token().ok_or("Could not allocate vendor staging")?;
     let root = env::temp_dir().join(format!("Lummix-VBCABLE-{suffix}"));
@@ -390,47 +349,34 @@ fn prepare(data: &Path) -> Result<Bundle, String> {
         locks: Vec::new(),
     };
     fs::create_dir(&bundle.folder).map_err(display)?;
-    let archive = bundle.root.join("vendor.zip");
-    let mut output = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&archive)
-        .map_err(display)?;
-    output.write_all(&bytes).map_err(display)?;
-    drop(output);
-    let mut lock = OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(&archive)
-        .map_err(display)?;
-    let mut saved = Vec::new();
-    (&mut lock)
-        .take((bytes.len() + 1) as u64)
-        .read_to_end(&mut saved)
-        .map_err(display)?;
-    if saved != bytes {
-        return Err("Driver archive changed during staging".into());
-    }
-    bundle.locks.push(lock);
-    powershell(data, "cable_setup_unpack.ps1", Some(&bundle.folder))?;
-    exact_members(&bundle.folder)?;
     for (name, size, digest) in MEMBERS {
-        let mut file = OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(bundle.folder.join(name))
-            .map_err(display)?;
-        let mut contents = Vec::new();
-        (&mut file)
-            .take(size as u64 + 1)
-            .read_to_end(&mut contents)
-            .map_err(display)?;
+        // Only compiled-in names become paths. The exact downloaded archive was pinned above.
+        let entry = zip.by_name(name).map_err(display)?;
+        if !entry.is_file() || entry.size() != size as u64 {
+            return Err("Unexpected VB-CABLE package member".into());
+        }
+        let mut contents = Vec::with_capacity(size);
+        entry.take(size as u64 + 1).read_to_end(&mut contents).map_err(display)?;
         if contents.len() != size || sha(&contents)? != digest {
             return Err("Extracted VB-CABLE member differs from the reviewed driver".into());
         }
-        bundle.locks.push(file);
+        let path = bundle.folder.join(name);
+        {
+            let mut file = OpenOptions::new().create_new(true).write(true).share_mode(0)
+                .open(&path).map_err(display)?;
+            file.write_all(&contents).map_err(display)?;
+        }
+        // Reopen read-only for the vendor and keep replacements blocked until it exits.
+        let mut lock = OpenOptions::new().read(true).share_mode(1).open(&path).map_err(display)?;
+        contents.clear();
+        (&mut lock).take(size as u64 + 1).read_to_end(&mut contents).map_err(display)?;
+        if contents.len() != size || sha(&contents)? != digest {
+            return Err("Driver package changed during staging".into());
+        }
+        bundle.locks.push(lock);
     }
-    verify(data, &bundle.folder)?;
+    exact_members(&bundle.folder)?;
+    crate::vendor_signature::verify(&bundle.folder)?;
     Ok(bundle)
 }
 
@@ -455,8 +401,8 @@ fn phase(state: &str) -> Value {
     info
 }
 
-fn current(data: &Path) -> (Value, Value) {
-    let raw = windows_pair(data);
+fn current() -> (Value, Value) {
+    let raw = windows_pair();
     let boot = raw["boot"].clone();
     if needs_restart(&boot, true) {
         return (phase("restart-needed"), boot);
@@ -472,11 +418,12 @@ fn current(data: &Path) -> (Value, Value) {
     }
     if state == "ready" {
         value["endpoints"] = alias_call(1, &raw["endpointIds"]).unwrap_or(Value::Null);
+        value["deviceRestore"] = endpoint_alias::defaults::check(&defaults_path(), &raw["endpointIds"], false);
     }
     (value, boot)
 }
 
-fn write_marker(path: &Path, boot: &Value) -> Result<(), String> {
+pub(crate) fn write_marker(path: &Path, boot: &Value) -> Result<(), String> {
     let parent = path.parent().ok_or("Restart marker has no directory")?;
     fs::create_dir_all(parent).map_err(display)?;
     let name = private_http::token().ok_or("Could not allocate restart marker")?;
@@ -506,16 +453,14 @@ struct SetupState {
     resume: Value,
 }
 struct Controller {
-    data: PathBuf,
     state: Mutex<SetupState>,
     worker: Mutex<Option<JoinHandle<()>>>,
     closing: AtomicBool,
 }
 impl Controller {
-    fn new(data: &Path) -> Arc<Self> {
+    fn new() -> Arc<Self> {
         let pending = read_resume();
         let controller = Arc::new(Self {
-            data: data.to_owned(),
             state: Mutex::new(SetupState {
                 value: None,
                 checked: Instant::now(),
@@ -543,7 +488,7 @@ impl Controller {
         }
     }
     fn resume(&self, pending: Value) {
-        let (mut detected, boot) = current(&self.data);
+        let (mut detected, boot) = current();
         let timing = resume_boot(&pending, &boot);
         if timing == ResumeBoot::Same {
             self.set_resume(json!({"state":"none"}));
@@ -562,14 +507,24 @@ impl Controller {
                 }
                 thread::sleep(Duration::from_millis(250));
             }
-            detected = current(&self.data).0;
+            detected = current().0;
         }
         if self.closing.load(Ordering::Acquire) {
             return;
         }
         let result = if timing == ResumeBoot::Changed && detected["state"] == "ready" {
-            let label = ensure_alias(&self.data);
-            json!({"state":"ready", "captureName":label["captureName"].as_str().or(detected["endpoints"]["capture"].as_str())})
+            let mut label = ensure_alias();
+            if label["captureName"].is_null() {
+                label["captureName"] = detected["endpoints"]["capture"].clone();
+            }
+            if detected["endpoints"].is_object() && label["captureName"].is_string() {
+                detected["endpoints"]["capture"] = label["captureName"].clone();
+            }
+            for key in ["captureName", "captureAlias", "aliasError"] {
+                detected[key] = label[key].clone();
+            }
+            label["state"] = json!("ready");
+            label
         } else {
             json!({"state":"attention"})
         };
@@ -589,7 +544,7 @@ impl Controller {
         if self.state.lock().is_ok_and(|state| state.restart) {
             return (phase("restart-needed"), Value::Null);
         }
-        current(&self.data)
+        current()
     }
     fn status(&self) -> Value {
         let Ok(mut state) = self.state.lock() else {
@@ -605,7 +560,7 @@ impl Controller {
                 return value.clone();
             }
         }
-        let (mut fresh, _) = current(&self.data);
+        let (mut fresh, _) = current();
         if matches!(fresh["state"].as_str(), Some("missing" | "partial")) {
             if let Some(previous) = &state.value {
                 if matches!(previous["state"].as_str(), Some("failed" | "cancelled")) {
@@ -650,11 +605,24 @@ impl Controller {
             }
         }
     }
+    fn restore(&self) -> Value {
+        let worker = self.worker.lock().unwrap();
+        if worker.as_ref().is_some_and(|task| !task.is_finished()) { return self.status(); }
+        let raw = windows_pair();
+        if raw["state"] != "ready" || raw["signed"] != true || needs_restart(&raw["boot"], false) {
+            return self.status();
+        }
+        let restored = endpoint_alias::defaults::check(&defaults_path(), &raw["endpointIds"], true);
+        let (mut fresh, _) = current();
+        fresh["deviceRestore"] = restored;
+        self.remember(fresh.clone());
+        fresh
+    }
     fn work(&self) {
         let path = marker();
         let mut marked = false;
         let result = (|| -> Result<Value, String> {
-            let bundle = prepare(&self.data)?;
+            let bundle = prepare()?;
             let (now, boot) = self.detect();
             if now["state"] != "missing" {
                 return Ok(now);
@@ -667,7 +635,8 @@ impl Controller {
                 marked = true;
             }
             exact_members(&bundle.folder)?;
-            let proof = verify(&self.data, &bundle.folder)?;
+            let proof = crate::vendor_signature::verify(&bundle.folder)?;
+            endpoint_alias::defaults::before_install(&defaults_path());
             if marked {
                 if let Ok(exe) = env::current_exe() {
                     // Arm before UAC: the vendor could reboot the computer itself.
@@ -683,7 +652,7 @@ impl Controller {
             }
             let mut outcome = cable::lummix_cable_install_result(code, false);
             if outcome == 2 {
-                let ready = windows_pair(&self.data)["state"] == "ready";
+                let ready = windows_pair()["state"] == "ready";
                 outcome = cable::lummix_cable_install_result(code, ready);
             }
             Ok(phase(match outcome {
@@ -754,7 +723,7 @@ pub fn run_mode(mode: &str, args: &[OsString], data: &Path) -> Result<bool, Stri
     let linked = args.iter().any(|argument| argument == "--parent-stdin");
     match mode {
         "wrist" => {
-            let controller = Controller::new(data);
+            let controller = Controller::new();
             let state = controller.clone();
             let config = PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default())
                 .join("AppData/LocalLow/Xiexe/XSOverlay/config/overlaySettings.json");
@@ -770,6 +739,7 @@ pub fn run_mode(mode: &str, args: &[OsString], data: &Path) -> Result<bool, Stri
                         1 => state.begin(),
                         2 => device_scan(),
                         3 => state.state.lock().ok()?.resume.clone(),
+                        4 => state.restore(),
                         _ => return None,
                     })
                 },
@@ -786,9 +756,12 @@ pub fn run_mode(mode: &str, args: &[OsString], data: &Path) -> Result<bool, Stri
         }
         "remove-addon" => {
             let _ = xsoverlay::addon(xsoverlay::discover().as_deref(), data, 2);
+            if let Some(ovr) = crate::ovr_toolkit::Service::new() {
+                ovr.manage("remove");
+            }
         }
         "name-cable" => {
-            let result = ensure_alias(data);
+            let result = ensure_alias();
             println!("{result}");
             if result["captureAlias"] != "ready" {
                 std::process::exit(1);
@@ -799,10 +772,10 @@ pub fn run_mode(mode: &str, args: &[OsString], data: &Path) -> Result<bool, Stri
                 .first()
                 .and_then(|value| value.to_str())
                 .ok_or("Missing cable identifier")?;
-            std::process::exit(endpoint_worker(data, id) as i32);
+            std::process::exit(endpoint_worker(id) as i32);
         }
         "verify-vendor" => {
-            let _bundle = prepare(data)?;
+            let _bundle = prepare()?;
             println!("Original signed VB-CABLE archive and catalogs verified.");
         }
         "detect-devices" | "devices" => println!("{}", device_scan()),
@@ -830,6 +803,34 @@ pub fn run_mode(mode: &str, args: &[OsString], data: &Path) -> Result<bool, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn staging_rejects_unreviewed_driver_bytes() {
+        assert!(stage_archive(b"unknown").is_err());
+    }
+
+    #[test]
+    #[ignore = "set LUMMIX_TEST_VB_ARCHIVE to the original VB-AUDIO Pack46 ZIP"]
+    fn original_driver_stages_checks_both_signers_and_rejects_changes() {
+        let path = env::var_os("LUMMIX_TEST_VB_ARCHIVE").expect("driver fixture");
+        let bytes = fs::read(path).unwrap();
+        let mut bundle = stage_archive(&bytes).expect("authenticate original files");
+        assert_eq!(bundle.locks.len(), MEMBERS.len());
+        let exe = bundle.folder.join("VBCABLE_Setup_x64.exe");
+        let catalog = bundle.folder.join("vbaudio_cable64_win10.cat");
+        assert!(OpenOptions::new().write(true).open(&exe).is_err());
+        let evidence = crate::vendor_signature::verify(&bundle.folder).unwrap();
+        assert!(cable::trusted_signatures(&evidence));
+        bundle.locks.clear();
+        let original = fs::read(&exe).unwrap();
+        fs::write(&exe, b"test fixture").unwrap();
+        assert!(crate::vendor_signature::verify(&bundle.folder).is_err());
+        fs::write(&exe, original).unwrap();
+        fs::write(&catalog, b"test fixture").unwrap();
+        assert!(crate::vendor_signature::verify(&bundle.folder).is_err());
+        let root = bundle.root.clone();
+        drop(bundle);
+        assert!(!root.exists());
+    }
     #[test]
     fn a_signout_is_not_a_reboot_and_missing_boot_evidence_is_explicit() {
         let before = json!({"event":"previous", "ticks":100_000_000});

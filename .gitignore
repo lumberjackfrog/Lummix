@@ -17,6 +17,7 @@
 *.msi
 *.exe
 *.dll
+!/windows/ovr-toolkit/Lummix.OVRToolkit.dll
 *.pdb
 *.obj
 *.spec

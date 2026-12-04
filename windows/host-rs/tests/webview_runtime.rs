@@ -1,9 +1,36 @@
 #![cfg(windows)]
 
-#[path = "../src/studio_files.rs"]
-mod studio_files;
-#[path = "../src/webview.rs"]
-mod webview;
+// Exercise the exported ABI from the complete production host library.
+extern crate lummix_host as _;
+
+mod webview {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::HWND;
+
+    pub const APP_DOCUMENT: &str = "http://127.0.0.1:41835/?view=desktop&app=1";
+    pub const READY: u32 = 0;
+    pub const ERROR: u32 = 1;
+    pub const MESSAGE: u32 = 2;
+    type Event = extern "C" fn(u32, *const u16, *const u16, u32) -> i32;
+
+    unsafe extern "C" {
+        pub fn lummix_webview_start(
+            hwnd: HWND,
+            loader: *const u16,
+            profile: *const u16,
+            assets: *const u16,
+            callback: Option<Event>,
+            token: *mut *mut c_void,
+        ) -> i32;
+        pub fn lummix_webview_close(token: *mut c_void);
+        pub fn lummix_webview_resize(token: *const c_void, width: i32, height: i32) -> i32;
+        pub fn lummix_webview_visible(token: *const c_void, visible: i32) -> i32;
+        pub fn lummix_webview_moved(token: *const c_void) -> i32;
+        pub fn lummix_webview_post_json(token: *const c_void, json: *const u16) -> i32;
+        pub fn lummix_webview_execute(token: *const c_void, script: *const u16) -> i32;
+        pub fn lummix_webview_source(token: *const c_void, out: *mut u16, len: usize) -> usize;
+    }
+}
 
 use std::env;
 use std::ffi::{c_void, OsStr};

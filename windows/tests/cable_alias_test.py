@@ -1,12 +1,36 @@
 """Alias qualification. All write-path tests are simulated; the live test only reads the signed endpoint."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 import cable_alias as a
 from mic_routes import signed_cables
 from cable_routes import signed_names
+from verify_first_driver import verified_capture_name
 
 
 class AliasTests(unittest.TestCase):
+    def test_post_install_checks_the_vrchat_name_against_windows(self):
+        named = "Lummix (2- VB-Audio Virtual Cable)"
+        original = "CABLE Output (2- VB-Audio Virtual Cable)"
+        resume = dict(state="ready", captureAlias="ready", captureName=named)
+        setup = dict(ready=True, captureAlias="ready", captureName=named, endpoints=dict(capture=named))
+        cases = [
+            ("renamed", resume, setup, [named], True),
+            ("original name", dict(resume, captureName=original), dict(setup, captureName=original, endpoints=dict(capture=original)), [original], False),
+            ("rename failed", dict(resume, captureAlias="original"), setup, [named], False),
+            ("stale setup", resume, dict(setup, endpoints=dict(capture=original)), [named], False),
+            ("missing in Windows", resume, setup, [original], False),
+            ("ambiguous", resume, setup, [named, named], False),
+        ]
+        for label, result, status, names, valid in cases:
+            devices = [SimpleNamespace(FriendlyName=name) for name in names]
+            with self.subTest(label), patch("verify_first_driver.AudioUtilities.GetAllDevices", return_value=devices):
+                if valid:
+                    self.assertEqual(verified_capture_name(result, status), named)
+                else:
+                    with self.assertRaises(AssertionError):
+                        verified_capture_name(result, status)
+
     def test_exact_post_action_readback_and_second_call_no_dialog(self):
         old=dict(id="verified",name="Native name (Vendor)",short="Native name",adapter="Vendor",collision=False)
         renamed=dict(old,name="Lummix (Vendor)",short="Lummix")

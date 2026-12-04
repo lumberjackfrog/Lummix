@@ -107,9 +107,19 @@ struct Status {
 }
 
 #[derive(Default)]
-struct Signal {
+pub(super) struct Signal {
     status: Mutex<Status>,
     changed: Condvar,
+}
+
+impl Signal {
+    pub(super) fn artwork_ready(&self) {
+        let mut status = self.status.lock().unwrap();
+        if !status.closed {
+            status.sequence += 1;
+            self.changed.notify_all();
+        }
+    }
 }
 
 fn publish(state: &Signal, notify: Option<MediaEvent>, events: bool) {
@@ -211,10 +221,13 @@ pub(super) struct Feed {
 
 impl Feed {
     pub(super) fn new(prefix: String, notify: Option<MediaEvent>) -> std::io::Result<Self> {
+        Self::with_signal(prefix, notify, Arc::new(Signal::default()))
+    }
+
+    pub(super) fn with_signal(prefix: String, notify: Option<MediaEvent>, state: Arc<Signal>) -> std::io::Result<Self> {
         let (host, rx) = mpsc::channel();
         let tx = host.clone();
         let (ready, waited) = mpsc::channel();
-        let state = Arc::new(Signal::default());
         let worker = state.clone();
         let thread = thread::Builder::new()
             .name("Lummix media events".into())
@@ -228,8 +241,20 @@ impl Feed {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn fixture(prefix: String, state: Arc<Signal>) -> Self {
+        let (tx, _) = mpsc::channel();
+        publish(&state, None, true);
+        Self { tx, thread: Mutex::new(None), prefix, state }
+    }
+
     fn revision(&self, sequence: u64) -> String {
         format!("{}.{}", self.prefix, sequence)
+    }
+
+    pub(super) fn current_sequence(&self) -> Option<u64> {
+        let status = self.state.status.lock().unwrap();
+        (status.events && !status.closed).then_some(status.sequence)
     }
 
     pub(super) fn read(&self, since: Option<&str>) -> Value {
@@ -307,14 +332,7 @@ mod tests {
 
     #[test]
     fn shutdown_wakes_all_long_poll_waiters() {
-        let (tx, _rx) = mpsc::channel();
-        let feed = Feed {
-            tx,
-            thread: Mutex::new(None),
-            prefix: "fixture".into(),
-            state: Arc::new(Signal::default()),
-        };
-        publish(&feed.state, None, true);
+        let feed = Feed::fixture("fixture".into(), Arc::default());
         assert_eq!(
             feed.read(None),
             json!({"events":true,"revision":"fixture.1"})

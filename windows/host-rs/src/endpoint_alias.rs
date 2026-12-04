@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 use windows::core::{BSTR, GUID, PWSTR};
 use windows::Win32::Foundation::{HWND as UiWindow, PROPERTYKEY};
 use windows::Win32::Media::Audio::{
-    eCapture, eRender, EDataFlow, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE,
+    eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole,
+    IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE,
     DEVICE_STATEMASK_ALL, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
@@ -40,12 +41,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const ALIAS: &str = "Lummix";
 const VENDOR: &str = "VB-Audio Virtual Cable";
 const DRIVER: &str = "VBAudioVACWDM";
+#[path = "audio_defaults.rs"]
+pub(crate) mod defaults;
 const DESKTOP_PREFIX: &str = "LummixAudioName_";
-const RENDER_NAMES: [&str; 3] = [
-    "CABLE Input (VB-Audio Virtual Cable)",
-    "Speakers (VB-Audio Virtual Cable)",
-    "CABLE In 16 Ch (VB-Audio Virtual Cable)",
-];
 const DEVICE: GUID = GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0);
 const FRIENDLY: PROPERTYKEY = PROPERTYKEY {
     fmtid: DEVICE,
@@ -101,6 +99,21 @@ struct Endpoint {
     adapter: String,
     driver: String,
     active: bool,
+}
+
+impl Endpoint {
+    fn matches_adapter_label(&self, label: &str) -> bool {
+        if label == self.adapter {
+            return true;
+        }
+        // Windows can add an instance number to the controller's display name after a reinstall.
+        // Accept that number only if it also appears in this exact endpoint's friendly name.
+        let Some((number, adapter)) = label.split_once("- ") else { return false };
+        !number.is_empty()
+            && number.bytes().all(|ch| ch.is_ascii_digit())
+            && adapter == self.adapter
+            && self.name == format!("{} ({label})", self.short)
+    }
 }
 
 fn take_pwstr(value: PWSTR) -> String {
@@ -200,6 +213,24 @@ fn qualified<'a>(input: &Value, entries: &'a [Endpoint]) -> Result<(&'a Endpoint
     Ok((first, collision))
 }
 
+fn cable_is_default(
+    mut endpoint_id: impl FnMut(ERole) -> Option<String>,
+    is_cable: impl Fn(&str) -> bool,
+) -> Option<bool> {
+    let mut all_known = true;
+    for role in [eConsole, eMultimedia, eCommunications] {
+        match endpoint_id(role) {
+            Some(id) if !id.is_empty() => {
+                if is_cable(&id) {
+                    return Some(true);
+                }
+            }
+            _ => all_known = false,
+        }
+    }
+    all_known.then_some(false)
+}
+
 fn signed_names(input: &Value) -> Result<Value> {
     let capture = input["Capture"]
         .as_array()
@@ -230,18 +261,25 @@ fn signed_names(input: &Value) -> Result<Value> {
         .iter()
         .filter(|row| render.contains(&row.id))
         .map(|row| &row.name)
-        .min_by_key(|name| {
-            (
-                name.to_lowercase().contains("16 ch"),
-                RENDER_NAMES
-                    .iter()
-                    .position(|known| *known == name.as_str())
-                    .unwrap_or(RENDER_NAMES.len()),
-                name.as_str(),
-            )
-        })
+        .min_by_key(|name| (lummix_dsp::runtime::cable_render_priority(name), name.as_str()))
         .ok_or(AliasError::Unavailable)?;
-    Ok(json!({"render": chosen, "capture": capture_name}))
+    // Only report OS defaults that point at this verified cable. Device names
+    // are user-editable and a separate virtual cable may be present.
+    let enumerator: windows::core::Result<IMMDeviceEnumerator> =
+        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) };
+    let defaults = enumerator.ok().map(|enumerator| {
+        let default_id = |flow, role| unsafe {
+            enumerator.GetDefaultAudioEndpoint(flow, role)
+                .and_then(|device| device.GetId())
+                .ok()
+                .map(|id| take_pwstr(id).to_ascii_lowercase())
+        };
+        json!({
+            "playback": cable_is_default(|role| default_id(eRender, role), |id| render.contains(id)),
+            "recording": cable_is_default(|role| default_id(eCapture, role), |id| id == capture),
+        })
+    });
+    Ok(json!({"render": chosen, "capture": capture_name, "windowsDefaults": defaults}))
 }
 
 fn desktop_name() -> String {
@@ -547,7 +585,7 @@ fn apply(input: &Value) -> Result<()> {
                     .iter()
                     .any(|text| {
                         text.CurrentName()
-                            .is_ok_and(|name| name.to_string() == target.adapter)
+                            .is_ok_and(|name| target.matches_adapter_label(&name.to_string()))
                     })
             {
                 matching.push(row);
@@ -573,7 +611,7 @@ fn apply(input: &Value) -> Result<()> {
         let edit = element(&automation, &sheet, "1201", UIA_EditControlTypeId)?
             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)?;
         if edit.CurrentValue()?.to_string() != target.short
-            || adapter.CurrentName()?.to_string() != target.adapter
+            || !target.matches_adapter_label(&adapter.CurrentName()?.to_string())
             || edit.CurrentIsReadOnly()?.as_bool()
         {
             return Err(AliasError::Unavailable);
@@ -640,6 +678,15 @@ pub unsafe extern "C" fn lummix_cable_endpoint(
 mod tests {
     use super::*;
 
+    #[test]
+    fn cable_defaults_include_communications_and_preserve_unknown_roles() {
+        let cable = |id: &str| id == "verified-cable";
+        assert_eq!(cable_is_default(|_| Some("physical".into()), cable), Some(false));
+        assert_eq!(cable_is_default(|_| None, cable), None);
+        assert_eq!(cable_is_default(|role| (role == eConsole).then(|| "physical".into()), cable), None);
+        assert_eq!(cable_is_default(|role| (role == eCommunications).then(|| "verified-cable".into()), cable), Some(true));
+    }
+
     fn row(id: &str, short: &str, active: bool) -> Endpoint {
         Endpoint {
             id: id.into(),
@@ -649,6 +696,18 @@ mod tests {
             driver: DRIVER.into(),
             active,
         }
+    }
+
+    #[test]
+    fn recording_dialog_accepts_only_the_same_numbered_cable() {
+        let mut target = row("verified", "CABLE Output", true);
+        assert!(target.matches_adapter_label(VENDOR));
+        assert!(!target.matches_adapter_label("2- VB-Audio Virtual Cable"));
+        target.name = "CABLE Output (2- VB-Audio Virtual Cable)".into();
+        assert!(target.matches_adapter_label("2- VB-Audio Virtual Cable"));
+        assert!(!target.matches_adapter_label("3- VB-Audio Virtual Cable"));
+        assert!(!target.matches_adapter_label("2- VB-Audio Cable A"));
+        assert!(!target.matches_adapter_label("- VB-Audio Virtual Cable"));
     }
 
     #[test]

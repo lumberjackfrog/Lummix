@@ -44,6 +44,7 @@
 .settings-body {padding:0 20px 16px;}
 .settings-group {padding-block:16px;border-bottom:1px solid var(--lum-line,#514c59);}
 .settings-group h3 {font-size:14px;margin:0 0 8px;color:var(--lum-dim,#c8c4d0);}
+#spotify-players-panel p {margin:.55em 0;line-height:1.5;}
 #settings-dialog .setting-line {display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;font-size:15px;}
 #settings-dialog .setting-line input[role=switch] {appearance:none;flex:none;position:relative;cursor:pointer;width:40px;height:24px;padding:0;margin:0;border:1px solid var(--lum-dim,#a29cab);border-radius:24px;background:var(--lum-field,#33303c);}
 #settings-dialog .setting-line input[role=switch]::before {content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--lum-text,#fff);}
@@ -55,6 +56,7 @@
 #settings-dialog small {font-size:12px;color:var(--lum-dim,#c8c4d0);}
 #settings-dialog #art-message:empty {display:none;}
 .settings-lab summary {padding:14px 0 4px;cursor:pointer;font-weight:600;}
+#settings-dialog .settings-lab[hidden] {display:none;}
 .settings-lab>div {display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-top:8px;}
 .settings-lab>div label {grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:8px;}
 #settings-dialog .settings-lab button {margin:0;min-height:40px;}
@@ -116,13 +118,15 @@ dialog.studio-sheet[open],dialog#settings-dialog.studio-sheet[open] {display:gri
   padding:0 0 0 1em;border-left:3px solid var(--sheet-cue);}
 .studio-sheet #mic-route h4 {margin:0 0 .35em;color:var(--sheet-dim);font-size:.96em;font-weight:550;}
 .studio-sheet #mic-route p {margin:.3em 0 0;max-width:52ch;color:var(--sheet-dim);}
-#mic-connect-dialog #mic-route {padding-inline-start:1em;}
-#mic-connect-dialog #mic-route h4 {line-height:1.5;color:var(--sheet-ink);}
-#mic-connect-dialog #mic-endpoint {display:block;margin:.15em 0 .6em;font-size:1.15em;overflow-wrap:anywhere;user-select:all;}
-#mic-connect-dialog #headset-context {color:var(--sheet-dim);line-height:1.5;}
-#mic-connect-dialog #detect-result {font-size:1.35em;line-height:1.3;font-weight:600;}
-#mic-connect-dialog #device-list strong {font-size:1em;}
+#settings-device-panels #mic-route {padding-inline-start:1em;}
+#settings-device-panels #mic-route h4 {line-height:1.5;color:var(--sheet-ink);}
+#settings-device-panels #mic-endpoint {display:block;margin:.15em 0 .6em;font-size:1.15em;overflow-wrap:anywhere;user-select:all;}
+#settings-device-panels #headset-context {color:var(--sheet-dim);line-height:1.5;}
+#settings-device-panels #detect-result {font-size:1.35em;line-height:1.3;font-weight:600;}
+#settings-device-panels #device-list strong {font-size:1em;}
 #mic-input-panel label {display:block;margin:.1em 0 .48em;color:var(--sheet-dim);font-weight:600;}
+.mic-source-picker {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.6em;align-items:stretch;}
+.mic-source-picker button {min-width:4em;min-height:44px;margin:0;border-radius:.55em;font:inherit;font-weight:650;}
 #mic-input-panel select {box-sizing:border-box;max-width:100%;width:100%;min-height:max(44px,3em);
   padding:.55em .75em;font-size:1em;text-overflow:ellipsis;}
 #mic-input-panel #mic-source-note,#mic-input-panel #mic-live-error {margin:.75em 0 0;line-height:1.45;overflow-wrap:anywhere;}
@@ -131,9 +135,9 @@ dialog.studio-sheet[open],dialog#settings-dialog.studio-sheet[open] {display:gri
 #mic-live-status {color:var(--sheet-dim);font-variant-numeric:tabular-nums;}
 #mic-live-status[data-active=true] {color:var(--sheet-ink);}
 #mic-live-status[data-active=true]::before {content:"";display:inline-block;width:.52em;height:.52em;margin-right:.4em;border-radius:50%;background:currentColor;}
-#mic-connect-dialog #headset-panel {grid-column:1/-1;padding-block:clamp(15px,1.4vw,42px);}
-#mic-connect-dialog #headset-panel h3 {margin-bottom:.35em;}
-#mic-connect-dialog #headset-panel #detect-result {margin-bottom:.45em;}
+#settings-device-panels #headset-panel {grid-column:1/-1;padding-block:clamp(15px,1.4vw,42px);}
+#settings-device-panels #headset-panel h3 {margin-bottom:.35em;}
+#settings-device-panels #headset-panel #detect-result {margin-bottom:.45em;}
 .studio-sheet .sheet-actions {display:flex;flex-wrap:wrap;gap:10px;margin-top:1.7em;}
 .studio-sheet .sheet-actions button,.studio-sheet .sheet-actions a,#settings-dialog .settings-lab button,
 #settings-dialog .setting-line button,#settings-dialog select {
@@ -175,8 +179,95 @@ dialog.studio-sheet[open],dialog#settings-dialog.studio-sheet[open] {display:gri
 
 #settings-mic-controls .sheet-panel {padding:0;border:0;background:none;box-shadow:none;}
 #settings-mic-controls #mic-input-panel>h3 {display:none;}
-#settings-mic-controls #mic-input-panel label {color:var(--sheet-text);font-weight:600;}
+.audio-setup-action {display:flex;align-items:center;flex-wrap:wrap;gap:.65em 1em;margin:0 0 .9em;}
+#settings-dialog #set-up-lummix {display:inline-flex;align-items:center;gap:.55em;min-height:44px;margin:0;padding:.5em .85em;font:inherit;font-weight:650;}
+#settings-dialog #gain-feedback:empty {display:none;}
+#settings-mic-controls #mic-input-panel label {color:var(--sheet-ink);font-weight:600;}
 #settings-mic-controls .mic-live-actions {margin-top:.65em;}
-#settings-device-details {margin:.6em 0;padding:.35em 0;border-block-end:1px solid var(--lum-line);}
+#settings-device-details {margin:.6em 0;padding:.35em 0;}
 #settings-device-details > summary {cursor:pointer;padding:.5em 0;color:var(--sheet-dim);}
 #settings-device-panels {display:grid;gap:.6em;padding:.4em 0;}
+#vrchat-chatbox-panel p {margin:.25em 0 .75em;line-height:1.5;}
+#vrchat-chatbox-panel small {display:block;line-height:1.45;}
+#vrchat-chatbox-status {margin-top:.75em;}
+#xs-addon-name {display:block;margin-top:1em;}
+#settings-dialog input[role=switch]:disabled {cursor:default;opacity:.55;}
+dialog#settings-dialog.studio-sheet {
+  --sheet-pad:clamp(20px,2.4vw,36px);
+  --sheet-cue:var(--lum-control-accent,var(--lum-cue,#ce91e1));
+  width:min(68em,calc(100vw - 48px));
+  height:min(47em,calc(100dvh - 48px));
+  font-size:clamp(16px,1.02vw,19px);
+  border-radius:18px;
+}
+#settings-dialog .sheet-head {padding:16px var(--sheet-pad);gap:12px;}
+#settings-dialog .sheet-head h2 {font-size:1.75em;}
+#settings-dialog .sheet-head .sheet-icon {width:42px;}
+#settings-dialog .sheet-head .sheet-icon i,#settings-dialog .sheet-head .sheet-icon svg {width:22px;}
+#settings-dialog .sheet-head .sheet-close {width:44px;height:44px;font-size:28px;}
+.settings-layout {display:grid;grid-template-columns:clamp(13.5em,22vw,15.5em) minmax(0,1fr);min-height:0;}
+.settings-categories {
+  display:flex;flex-direction:column;align-items:stretch;gap:4px;overflow:auto;
+  padding:22px 12px;border-inline-end:1px solid var(--sheet-line);
+  background:color-mix(in srgb,var(--lum-field,#302b37) 42%,var(--lum-bg,#211f2b));
+}
+#settings-dialog .settings-categories button {
+  position:relative;display:flex;align-items:center;gap:.7em;min-height:46px;
+  margin:0;padding:.55em .75em;border:1px solid transparent;border-radius:9px;box-shadow:none;
+  color:var(--sheet-dim);background:transparent;font:550 1em/1.25 var(--deck-font);text-align:start;
+}
+.settings-categories i,.settings-categories svg {display:block;flex:none;width:1.15em;height:1.15em;}
+#settings-dialog .settings-categories button:hover {color:var(--sheet-ink);background:var(--lum-field);}
+#settings-dialog .settings-categories [aria-selected=true] {
+  color:var(--sheet-ink);background:color-mix(in srgb,var(--sheet-cue) 15%,var(--lum-field));
+  font-weight:650;
+}
+.settings-categories [aria-selected=true]::before {
+  content:"";position:absolute;inset-block:25%;inset-inline-start:0;width:3px;border-radius:3px;
+  background:var(--sheet-cue);
+}
+.settings-category-picker {display:none;}
+#settings-dialog .settings-body {padding:var(--sheet-pad);min-width:0;line-height:1.5;}
+#settings-dialog .settings-body > .settings-group {
+  margin:0 auto;padding:0;max-width:46em;border:0;border-radius:0;background:transparent;
+}
+#settings-dialog .settings-group > h3 {font-size:1.55em;line-height:1.16;margin:0 0 .85em;}
+#settings-dialog .settings-group > small:not(:empty) {display:block;margin:.15em 0 .85em;line-height:1.45;}
+#settings-dialog .settings-group > .setting-line + small:not(:empty) {margin-top:-.15em;}
+#settings-dialog #preferences-status {display:block;margin:0 0 1em;padding:.6em .85em;border-inline-start:3px solid var(--sheet-cue);}
+#settings-dialog .settings-lab {margin:1em 0 0;padding:0;border:0;border-top:1px solid var(--sheet-line);border-radius:0;background:transparent;}
+#settings-dialog #settings-device-panels .sheet-panel {padding:1.1em;border-radius:10px;}
+#settings-dialog #settings-device-panels h3 {font-size:1.15em;}
+#settings-dialog #settings-device-panels .sheet-result {font-size:1.32em;}
+#settings-dialog #settings-device-panels .sheet-actions {margin-top:.75em;}
+#settings-dialog :is(#test-mix,#restore-audio,.diagnostic-actions button) {
+  min-height:44px;margin:.25em 0;padding:.5em .85em;font-size:1em;line-height:1.3;border-radius:.55em;
+}
+#settings-dialog .setting-line > span {min-width:0;}
+@media(max-width:760px) {
+  dialog#settings-dialog.studio-sheet {width:calc(100vw - 12px);height:calc(100dvh - 12px);--sheet-pad:16px;border-radius:14px;}
+  #settings-dialog .sheet-head {padding:10px var(--sheet-pad);}
+  #settings-dialog .sheet-head .sheet-icon {width:36px;}
+  #settings-dialog .sheet-head h2 {font-size:1.45em;}
+  .settings-layout {grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);}
+  .settings-categories {display:none;}
+  .settings-category-picker {
+    display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px;
+    padding:9px var(--sheet-pad);border-bottom:1px solid var(--sheet-line);
+    color:var(--sheet-dim);font-size:.94em;font-weight:600;
+  }
+  #settings-dialog .settings-category-picker select {display:block;width:100%;max-width:none;color:var(--sheet-ink);}
+  #settings-dialog .settings-group > h3 {font-size:1.36em;}
+}
+#private-check {margin:.85em 0;padding-block:.8em;border-block:1px solid var(--sheet-line);}
+#private-check p {margin:.4em 0 0;}
+#test-levels:not([hidden]) {display:grid;gap:.35em;margin-top:.65em;}
+#test-levels label {display:grid;grid-template-columns:4em minmax(2em,1fr) 5.3em;align-items:center;gap:.65em;font-variant-numeric:tabular-nums;}
+#test-levels meter {width:100%;height:.7em;appearance:none;background:var(--lum-line);border-radius:1em;}
+#test-levels meter::-webkit-meter-bar {background:var(--lum-line);border:0;border-radius:1em;}
+#test-levels meter::-webkit-meter-optimum-value {background:var(--sheet-cue,var(--mint));border-radius:1em;}
+#test-levels output {font-size:.85em;white-space:nowrap;}
+.mix-quick-start {margin-top:1em;}
+.mix-quick-start summary {cursor:pointer;font-weight:600;}
+.mix-quick-start ol {padding-left:1.5em;}
+.mix-quick-start li + li {margin-top:.45em;}

@@ -22,14 +22,54 @@ use windows::Win32::UI::{Shell::SHCreateMemStream, WindowsAndMessaging::GetClien
 
 use crate::studio_files;
 
+#[path = "spotify_web.rs"]
+mod spotify_web;
+#[path = "playback_memory.rs"]
+mod playback_memory;
+pub(crate) use playback_memory::TIMER as PLAYBACK_MEMORY_TIMER;
+
+pub(crate) unsafe fn playback_memory_tick(token: *const c_void) {
+    if let Some(view) = token.cast::<Rc<View>>().as_ref() {
+        view.spotify.update_background_memory();
+    }
+}
+
+pub(crate) unsafe fn wrist_transport(token: *const c_void, id: usize) {
+    if let Some(view) = token.cast::<Rc<View>>().as_ref().filter(|view| !view.closing.get()) {
+        if let Some(action) = crate::xsoverlay_http::take_web_action(id, view.window.0 as usize) {
+            view.spotify.wrist_transport(action);
+        }
+    }
+}
+
+pub(crate) unsafe fn wrist_volume(token: *const c_void, id: usize) {
+    if let Some(view) = token.cast::<Rc<View>>().as_ref().filter(|view| !view.closing.get()) {
+        if let Some(percent) = crate::xsoverlay_http::take_web_volume(id, view.window.0 as usize) {
+            view.spotify.wrist_volume(percent);
+        }
+    }
+}
+
+pub(crate) unsafe fn web_cover_ready(token: *const c_void) {
+    if let Some(view) = token.cast::<Rc<View>>().as_ref().filter(|view| !view.closing.get()) {
+        view.spotify.cover_ready();
+    }
+}
+
 pub(crate) const ORIGIN: &str = "http://127.0.0.1:41835/";
 pub(crate) const APP_DOCUMENT: &str = "http://127.0.0.1:41835/?view=desktop&app=1";
+const WRIST_DOCUMENT: &str = "http://127.0.0.1:41835/?view=wrist&app=1";
+
+pub(crate) fn window_document(url: &str) -> bool {
+    matches!(url, APP_DOCUMENT | WRIST_DOCUMENT)
+}
 const ENTRY: PCWSTR = w!("http://127.0.0.1:41835/?view=desktop&app=1");
 pub(crate) const READY: u32 = 0;
 pub(crate) const ERROR: u32 = 1;
 pub(crate) const MESSAGE: u32 = 2;
 pub(crate) const NEW_PAGE: u32 = 3;
 pub(crate) const KEY: u32 = 4;
+pub(crate) const PLAYER_SLEEP: u32 = 5;
 
 type Event = extern "C" fn(u32, *const u16, *const u16, u32) -> i32;
 type CreateEnvironment =
@@ -59,12 +99,27 @@ struct Browser {
     web: ICoreWebView2,
 }
 
+unsafe fn set_background_memory(web: &ICoreWebView2, background: bool) {
+    if let Ok(memory) = web.cast::<ICoreWebView2_19>() {
+        let target = if background {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        let mut current = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL::default();
+        if memory.MemoryUsageTargetLevel(&mut current).is_ok() && current != target {
+            let _ = memory.SetMemoryUsageTargetLevel(target);
+        }
+    }
+}
+
 struct View {
     window: HWND,
     assets: PathBuf,
     callback: Event,
     closing: Cell<bool>,
     browser: RefCell<Option<Browser>>,
+    spotify: spotify_web::Pane,
     _apartment: Apartment,
 }
 
@@ -101,11 +156,14 @@ impl View {
         }
         self.install_assets(environment, &web)?;
 
-        let navigation = NavigationStartingEventHandler::create(Box::new(|_, args| {
+        let owner = Rc::downgrade(self);
+        let navigation = NavigationStartingEventHandler::create(Box::new(move |_, args| {
             if let Some(args) = args {
                 let uri = property(|out| args.Uri(out))?;
                 if !uri.starts_with(ORIGIN) {
                     args.SetCancel(true)?;
+                } else if let Some(view) = owner.upgrade() {
+                    view.spotify.close();
                 }
             }
             Ok(())
@@ -130,12 +188,21 @@ impl View {
         web.add_NewWindowRequested(&popup, &mut 0)?;
 
         let view = Rc::downgrade(self);
-        let message = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+        let guest_environment = environment.clone();
+        let message = WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
             if let (Some(args), Some(view)) = (args, view.upgrade()) {
                 let source = property(|out| args.Source(out))?;
-                if source.starts_with(ORIGIN) {
+                if window_document(&source) && sender.as_ref().is_some_and(|web| {
+                    property(|out| web.Source(out)).as_deref() == Ok(source.as_str())
+                }) {
                     if let Ok(command) = property(|out| args.TryGetWebMessageAsString(out)) {
-                        view.send(MESSAGE, Some(&source), Some(&command), 0);
+                        if let Some(command) = command.strip_prefix("spotify-web:") {
+                            if source == APP_DOCUMENT {
+                                view.spotify.command(&view, &guest_environment, command);
+                            }
+                        } else {
+                            view.send(MESSAGE, Some(&source), Some(&command), 0);
+                        }
                     }
                 }
             }
@@ -170,7 +237,10 @@ impl View {
         controller.add_AcceleratorKeyPressed(&accelerator, &mut 0)?;
         let mut bounds = RECT::default();
         GetClientRect(self.window, &mut bounds)?;
+        self.spotify.client.set((bounds.right, bounds.bottom));
         controller.SetBounds(bounds)?;
+        controller.SetIsVisible(self.spotify.visible.get())?;
+        set_background_memory(&web, !self.spotify.visible.get());
         *self.browser.borrow_mut() = Some(Browser {
             controller,
             web: web.clone(),
@@ -225,8 +295,9 @@ impl View {
             } else {
                 ""
             };
+            let frame_policy = crate::studio_response::frame_policy(&route);
             let headers: Vec<u16> =
-                format!("Content-Type: {mime}{charset}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff")
+                format!("Content-Type: {mime}{charset}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {frame_policy}\r\nReferrer-Policy: no-referrer")
                     .encode_utf16().chain([0]).collect();
             let stream = SHCreateMemStream(Some(&data))
                 .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
@@ -370,6 +441,7 @@ pub unsafe extern "C" fn lummix_webview_start(
         callback,
         closing: Cell::new(false),
         browser: RefCell::new(None),
+        spotify: spotify_web::Pane::default(),
         _apartment: apartment,
     });
     let status = result(begin(&view, PCWSTR(loader_path), PCWSTR(profile)));
@@ -384,6 +456,7 @@ pub unsafe extern "C" fn lummix_webview_close(token: *mut c_void) {
     if !token.is_null() {
         let view = Box::from_raw(token.cast::<Rc<View>>());
         view.closing.set(true);
+        view.spotify.close();
         let browser = view.browser.borrow_mut().take();
         if let Some(browser) = browser {
             let _ = browser.controller.Close();
@@ -397,25 +470,42 @@ pub unsafe extern "C" fn lummix_webview_resize(
     width: i32,
     height: i32,
 ) -> i32 {
-    browser(token).map_or(E_FAIL.0, |browser| {
+    let status = browser(token).map_or(E_FAIL.0, |browser| {
         result(browser.controller.SetBounds(RECT {
             left: 0,
             top: 0,
             right: width,
             bottom: height,
         }))
-    })
+    });
+    if let Some(view) = token.cast::<Rc<View>>().as_ref() {
+        view.spotify.client.set((width, height));
+        view.spotify.layout();
+    }
+    status
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn lummix_webview_visible(token: *const c_void, visible: i32) -> i32 {
-    browser(token).map_or(E_FAIL.0, |browser| {
-        result(browser.controller.SetIsVisible(visible != 0))
-    })
+    let Some(view) = token.cast::<Rc<View>>().as_ref() else { return E_FAIL.0 };
+    let visible = visible != 0;
+    let changed = view.spotify.visible.replace(visible) != visible;
+    if changed && visible { view.spotify.refresh_sleep(); }
+    let status = browser(token).map_or(E_FAIL.0, |browser| {
+        if changed { set_background_memory(&browser.web, !visible); }
+        result(browser.controller.SetIsVisible(visible))
+    });
+    if changed { view.spotify.visibility_memory_changed(); }
+    view.spotify.layout();
+    if changed && !visible { view.spotify.refresh_sleep(); }
+    status
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn lummix_webview_moved(token: *const c_void) -> i32 {
+    if let Some(view) = token.cast::<Rc<View>>().as_ref() {
+        view.spotify.moved();
+    }
     browser(token).map_or(E_FAIL.0, |browser| {
         result(browser.controller.NotifyParentWindowPositionChanged())
     })

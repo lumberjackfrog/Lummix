@@ -24,11 +24,15 @@ use windows::{
 
 pub mod api;
 mod artwork;
+pub use artwork::{thumbnail_url, web_cover};
 mod audio_sessions;
+pub use audio_sessions::WebRenderMeter;
 mod capability;
 mod change_feed;
+mod library;
 mod player;
 mod processes;
+pub use processes::owned_webview_identity;
 mod registry;
 mod setup;
 mod source;
@@ -456,7 +460,7 @@ pub extern "C" fn lummix_media_call(op: u32, id: u64, action: u32, arg: i64) -> 
         12 => selected_session(),
         13 => window_player::visible_windows(),
         14 => Ok(window_player::window_title(id, action)),
-        21 => player::command(id, action),
+        21 => player::legacy_command(id, action),
         22 => player::selection_matches(id),
         15 => source::diagnostic_target(),
         _ => Err(Error::from_hresult(windows::core::HRESULT(
@@ -472,7 +476,7 @@ pub unsafe extern "C" fn lummix_media_player_snapshot(preferred: *const c_char) 
             .then(|| unsafe { CStr::from_ptr(preferred) })
             .and_then(|value| value.to_str().ok())
             .map(std::path::Path::new);
-        player::snapshot(preferred)
+        player::snapshot(preferred, None)
     })
 }
 

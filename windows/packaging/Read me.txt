@@ -1,24 +1,39 @@
-Lummix â€¢ Quick start
+Lummix quick start
 
-1. Open Lummix Setup.exe. Open Lummix from Start.
-2. Click Set up Lummix. It opens your existing Spotify or gets the desktop player from Spotify. Sign in if asked. If the virtual cable is missing, setup downloads it directly from VB-Audio. Approve the Windows driver prompt and restart when asked. At your next sign-in Lummix opens once to check the cable. Choose Start mix when it is ready. If your PC restricts automatic startup, open Lummix from Start. An existing working cable can be used immediately.
+1. Open Lummix from Start. Choose Library, sign in on Spotify's website, and play a song. Set your own listening volume in Spotify.
+2. Open Settings > Audio routing > Set up Lummix, pick your physical microphone and select Save. If the virtual cable is missing, setup downloads VB-CABLE Basic directly from VB-Audio. Approve the Windows driver prompt and restart if asked. You can reopen Lummix from Start after the restart.
 3. In VRChat, open Settings > Audio & Voice > Microphone. Pick the Lummix device shown in setup. Speak and watch the input meter. VRChat remembers its selection separately in desktop and VR mode.
+4. To share the song, turn on Settings > Audio routing > Send web music to VRChat. It starts off. The two faders set the voice and music levels your friends hear. Mute Spotify silences the outgoing song while you continue listening. Lower music while I talk fades the outgoing music under your voice.
 
-Next time, open Lummix and start the mix. The two tall faders control how much voice and music your friends hear. The speaker volume in Spotify controls your own player. Lower music while I talk starts at 12 dB and eases the music back up between phrases.
+Now playing shows the current song and artwork. Select the cover or Library to browse Spotify's search, playlists and queue. You can open Settings or minimize Lummix while the song keeps playing. In Settings > Appearance, Follow artwork and XSOverlay colors uses the current cover. Tint Spotify's library extends those colors to the website.
+
+Use Settings > Audio routing to pause or resume the mix or to choose another microphone. Settings > Web player has memory options for listening and for a paused player in the tray.
+
+Open Settings > VRChat chatbox. Pick a message layout or write your own with {title}, {artist}, emoji and line breaks. The private preview shows how it will look. Choose Save changes to keep the layout, post timing and VRChat input port (default 9000).
+
+To share above your avatar, turn on OSC > Enabled in VRChat's Action Menu and then turn on Share now playing in Lummix. The default sends once per song, waits at least 10 seconds between posts and clears the message when playback pauses.
+
+Already using an OSC router? Choose Local OSC router, enter the port it listens on, save, then choose Check connection. Set the router to forward /chatbox/input to VRChat. The check sends no chat message.
+
+For XSOverlay, open Settings > XSOverlay in Lummix and choose Install add-on or Update add-on. Restart XSOverlay when prompted and open the wrist controls. For OVR Toolkit, choose Settings > OVR Toolkit > Install wrist module. At your next VR session, start or restart OVR Toolkit, raise its wristwatch and select the gear with the Lummix tooltip. Keep Lummix running on your PC.
+
+The two wrist mute buttons control what VRChat hears. The wrist listening-volume control uses the steps Spotify supports and shows the value the player reports. At 0%, Spotify also supplies silence to the VRChat mix. Use Mute Spotify when you want to silence the outgoing music while you keep listening.
+
+Before uninstalling the Store or portable edition, remove any wrist controls you installed. In Lummix Settings, choose XSOverlay > Remove add-on and OVR Toolkit > Remove wrist module for the overlays you use.
 
 Close the window to keep mixing in the system tray. Open it again from Start or the tray icon. Choose Exit Lummix to stop and quit. F11 enters full screen. Escape goes back.
 
-To open Lummix when you sign in, turn on Settings > Application > Start with Windows. It defaults to off. You still choose when to start your mix.
+To open Lummix when you sign in, turn on Settings > Application > Start with Windows. It defaults to off.
 
-For updates, open Settings > Application > Check for updates. Download the new version, stop your mix and choose Install and reopen. Lummix verifies the publisher's signed release and the installer before opening it.
+Microsoft Store delivers updates to the Store edition. For standalone installations use Settings > Application > Check for updates.
 
 For support, open Settings > Application > Diagnostics > Open logs. These local event logs contain times, versions and status codes and use up to 128 KiB total. Clear logs removes them.
 
-If you need to pick a different headset, open Settings > Audio. If Spotify is already playing straight to VB-CABLE, set just Spotify's output device to Default in Windows Settings > System > Sound > Volume mixer. Then check the music input in Lummix.
+If music is missing in VRChat, play a track in Library, check Send web music to VRChat, and check the Spotify fader, mute and meter. Keep your usual headset or speakers selected under Windows Settings > System > Sound > Output.
 
 If you hear your own voice twice in your headphones, check the Lummix recording device's Properties > Listen in Windows Sound. Turn off Listen to this device if you do not want Windows to play a second copy locally.
 
-Windows x64. Capturing Spotify by app requires Windows build 20348 or later, including Windows 11. Setup gets the desktop player from Spotify and recognizes the Microsoft Store edition if you already have it. Lummix uses Microsoft Edge WebView2. The optional wrist view uses your installed XSOverlay.
+Windows x64. The Microsoft Store edition requires Windows 11. Capturing the embedded web player's audio requires Windows build 20348 or later. Lummix uses Microsoft Edge WebView2. The optional wrist controls use your own installation of XSOverlay or OVR Toolkit.
 
 Portable ZIP users can extract the entire folder and open Lummix.exe.
 

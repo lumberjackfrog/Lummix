@@ -14,7 +14,10 @@ pub fn listen(root: PathBuf, address: Ipv4Addr, port: u16) -> Option<(Listener, 
             &request.target,
             &root,
         );
-        send(request, reply.status, reply.body, reply.mime, &[]);
+        let policy = studio_response::frame_policy(&request.target);
+        send(request, reply.status, reply.body, reply.mime, &[
+            ("Content-Security-Policy", policy), ("Referrer-Policy", "no-referrer"),
+        ]);
     })
 }
 
@@ -42,7 +45,14 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("index.html"), b"Studio fixture").unwrap();
         let (listener, port) = listen(root.clone(), Ipv4Addr::LOCALHOST, 0).unwrap();
-        assert!(get(port, "/", "Host: 127.0.0.1:41835").ends_with(b"Studio fixture"));
+        let shell = String::from_utf8(get(port, "/", "Host: 127.0.0.1:41835")).unwrap();
+        assert!(shell.ends_with("Studio fixture"));
+        assert!(shell.contains("Content-Security-Policy: frame-ancestors 'self';"));
+        assert!(shell.contains("Referrer-Policy: no-referrer"));
+        let pulse = String::from_utf8(get(port, "/?view=wrist-pulse", "Host: 127.0.0.1:41835")).unwrap();
+        assert!(pulse.contains("frame-ancestors 'self' file: http://localhost:* http://127.0.0.1:*;"));
+        assert!(!studio_response::frame_policy("/Mixer%20preview.html?view=wrist-pulse").contains("file:"));
+        assert!(!studio_response::frame_policy("/?view=desktop&view=wrist-pulse").contains("file:"));
         assert!(get(port, "/lummix-health", "Host: 127.0.0.1:41835")
             .ends_with(br#"{"service":"lummix-studio","ready":true}"#));
         assert!(

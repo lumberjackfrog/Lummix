@@ -102,7 +102,10 @@ fn dpi(hwnd: HWND) -> u32 {
     }
 }
 
-fn scaled(value: u32, dpi: u32) -> i32 {
+pub(crate) const MIN_WIDTH_DIP: u32 = 320;
+pub(crate) const MIN_HEIGHT_DIP: u32 = 360;
+
+pub(crate) fn scaled(value: u32, dpi: u32) -> i32 {
     (f64::from(value) * f64::from(dpi) / 96.0).round_ties_even() as i32
 }
 
@@ -188,8 +191,8 @@ pub unsafe extern "C" fn lummix_frame_message(
             }
             let dpi = dpi(hwnd);
             bounds.ptMinTrackSize = POINT {
-                x: scaled(320, dpi),
-                y: scaled(360, dpi),
+                x: scaled(MIN_WIDTH_DIP, dpi),
+                y: scaled(MIN_HEIGHT_DIP, dpi),
             };
         }
         _ => {}

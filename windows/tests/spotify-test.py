@@ -529,12 +529,21 @@ class Tests(unittest.IsolatedAsyncioTestCase):
     async def test_event_straddling_heartbeat_is_retained(self):
         first = await self.changes()
         revision = first["revision"]
-        # The native notice is already queued, but its debounce expires after this heartbeat.
-        with patch.object(mod, "CHANGE_WAIT", .015):
+        ready = asyncio.get_running_loop().create_future()
+        flush = mod.ChangeFeed.flush
+
+        def hold_debounced_notice(feed):
+            ready.set_result(lambda: flush(feed))
+
+        # Deliver the real queued notice after the HTTP heartbeat, even on a busy runner.
+        with patch.object(mod.ChangeFeed, "flush", hold_debounced_notice), patch.object(mod, "CHANGE_DEBOUNCE", 0):
             self.spotify.emit(self.spotify.media_handlers)
-            heartbeat = await self.changes(revision)
+            deliver = await asyncio.wait_for(ready, 3)
+            with patch.object(mod, "CHANGE_WAIT", 0):
+                heartbeat = await self.changes(revision)
         self.assertEqual(heartbeat, first)
-        updated = await asyncio.wait_for(self.changes(heartbeat["revision"]), .5)
+        deliver()
+        updated = await asyncio.wait_for(self.changes(heartbeat["revision"]), 3)
         self.assertNotEqual(updated["revision"], revision)
         self.assertEqual(self.spotify.metadata_reads, 0)
 

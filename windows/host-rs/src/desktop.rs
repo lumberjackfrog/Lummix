@@ -8,8 +8,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, EnumDisplayMonitors, FillRect,
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MonitorFromWindow, HBRUSH, HDC, HMONITOR,
-    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HBRUSH, HDC, HMONITOR, MONITORINFOEXW,
+    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows_sys::Win32::Security::Cryptography::{
     BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
@@ -23,7 +23,6 @@ use crate::{webview, window};
 
 pub(crate) const CLASS: PCWSTR = w!("LumMixStudioHost");
 const CAPTION: PCWSTR = w!("Lummix");
-const ORIGIN: &str = "http://127.0.0.1:41835/";
 pub(crate) const OPEN: usize = 0x7120;
 const FULL: usize = 0x7130;
 const EXIT: usize = 0x7140;
@@ -37,6 +36,9 @@ const FINISH: u32 = WM_APP + 292;
 pub(crate) const CAN_REOPEN: u32 = WM_APP + 293;
 const UPDATE_CHANGED: u32 = WM_APP + 294;
 const SPOTIFY_CHANGED: u32 = WM_APP + 295;
+pub(crate) const WRIST_TRANSPORT: u32 = WM_APP + 296;
+pub(crate) const WEB_COVER_READY: u32 = WM_APP + 297;
+pub(crate) const WRIST_VOLUME: u32 = WM_APP + 298;
 const EXIT_TIMER: usize = 17;
 
 pub(crate) const CLOSE_TO_TRAY: u32 = 0;
@@ -64,6 +66,7 @@ struct Desktop {
     small_icon: HICON,
     background: HBRUSH,
     normal: Cell<RECT>,
+    was_maximized: Cell<bool>,
     previous: Cell<Option<(WINDOWPLACEMENT, i32)>>,
     last_web_state: Cell<Option<(bool, bool)>>,
     shell_restart: u32,
@@ -85,12 +88,12 @@ fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFOEXW> {
     (unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) } != 0).then_some(info)
 }
 
-fn monitor_dpi(monitor: HMONITOR) -> f64 {
+fn monitor_dpi(monitor: HMONITOR) -> u32 {
     let (mut x, mut y) = (96, 96);
     if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) } < 0 || x == 0 {
         x = 96;
     }
-    f64::from(x)
+    x
 }
 
 fn terminated(wide: &[u16]) -> &[u16] {
@@ -135,21 +138,51 @@ fn locate_monitor(screen: &[u16]) -> HMONITOR {
     search.result
 }
 
-fn placement(values: &[f64], area: RECT, dpi: f64) -> [i32; 4] {
-    let factor = dpi / 96.0;
-    let value = |index: usize, default: i32| {
-        values
-            .get(index)
-            .filter(|value| value.abs() < 20000.0)
-            .map_or(default, |value| (value * factor).round_ties_even() as i32)
-    };
+fn placement(values: &[f64], area: RECT, dpi: u32) -> [i32; 4] {
+    let factor = f64::from(dpi) / 96.0;
+    let saved = |index: usize| values.get(index).copied().filter(|n| n.abs() < 20000.0);
+    let pixels = |dip: f64| (dip * factor).round_ties_even() as i32;
     let outer_w = area.right - area.left;
     let outer_h = area.bottom - area.top;
-    let width = outer_w.min(value(2, (1280.0 * factor).round_ties_even() as i32).max(330));
-    let height = outer_h.min(value(3, (830.0 * factor).round_ties_even() as i32).max(360));
-    let x = (area.left + value(0, (outer_w - width) / 2)).clamp(area.left, area.right - width);
-    let y = (area.top + value(1, (outer_h - height) / 2)).clamp(area.top, area.bottom - height);
-    [x, y, width, height]
+    // A fresh two-pane mixer occupies a similar share of ordinary monitors. On a small
+    // logical desktop, use more of the work area to keep its controls within reach.
+    let fresh = |available: i32, share: f64, preferred_dip| {
+        ((f64::from(available) * share).round() as i32)
+            .max(window::scaled(preferred_dip, dpi))
+            .min((f64::from(available) * 0.90).round() as i32)
+    };
+    let height = saved(3)
+        .filter(|n| *n > 0.0)
+        .map(pixels)
+        .unwrap_or_else(|| fresh(outer_h, 0.78, 720))
+        .max(window::scaled(window::MIN_HEIGHT_DIP, dpi))
+        .min(outer_h);
+    let width = saved(2)
+        .filter(|n| *n > 0.0)
+        .map(pixels)
+        .unwrap_or_else(|| fresh(outer_w, 0.72, 1120).min(height * 2))
+        .max(window::scaled(window::MIN_WIDTH_DIP, dpi))
+        .min(outer_w);
+    let x = saved(0)
+        .map(pixels)
+        .unwrap_or((outer_w - width) / 2)
+        .clamp(0, outer_w - width);
+    let y = saved(1)
+        .map(pixels)
+        .unwrap_or((outer_h - height) / 2)
+        .clamp(0, outer_h - height);
+    [area.left + x, area.top + y, width, height]
+}
+
+fn saved_geometry(normal: RECT, origin: RECT, dpi: u32) -> [f64; 4] {
+    let dip =
+        |pixels| (f64::from(pixels) * 96.0 / f64::from(dpi) * 100.0).round_ties_even() / 100.0;
+    [
+        dip(normal.left - origin.left),
+        dip(normal.top - origin.top),
+        dip(normal.right - normal.left),
+        dip(normal.bottom - normal.top),
+    ]
 }
 
 impl Desktop {
@@ -166,28 +199,31 @@ impl Desktop {
         if hwnd.is_null() || self.full() {
             return;
         }
-        let zoom = unsafe { IsZoomed(hwnd) } != 0;
-        if !zoom && unsafe { IsIconic(hwnd) } == 0 {
-            let mut normal = self.normal.get();
-            if unsafe { GetWindowRect(hwnd, &mut normal) } != 0 {
-                self.normal.set(normal);
-            }
-        }
-        let normal = self.normal.get();
-        let monitor = unsafe { MonitorFromRect(&normal, MONITOR_DEFAULTTONEAREST) };
+        let minimized = unsafe { IsIconic(hwnd) } != 0;
+        let zoom = if minimized {
+            self.was_maximized.get()
+        } else {
+            unsafe { IsZoomed(hwnd) != 0 }
+        };
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
         let Some(info) = monitor_info(monitor) else {
             return;
         };
-        let area = info.monitorInfo.rcWork;
-        let factor = 96.0 / monitor_dpi(monitor);
-        let logical = |value| (f64::from(value) * factor * 100.0).round_ties_even() / 100.0;
+        let mut normal = self.normal.get();
+        let mut origin = info.monitorInfo.rcWork;
+        if zoom || minimized {
+            let mut placement: WINDOWPLACEMENT = unsafe { zeroed() };
+            placement.length = size_of::<WINDOWPLACEMENT>() as u32;
+            if unsafe { GetWindowPlacement(hwnd, &mut placement) } != 0 {
+                // rcNormalPosition uses workspace coordinates; the taskbar inset is already removed.
+                normal = placement.rcNormalPosition;
+                origin = info.monitorInfo.rcMonitor;
+            }
+        } else if unsafe { GetWindowRect(hwnd, &mut normal) } != 0 {
+            self.normal.set(normal);
+        }
         let data = SavedPlacement {
-            geometry: [
-                logical(normal.left - area.left),
-                logical(normal.top - area.top),
-                logical(normal.right - normal.left),
-                logical(normal.bottom - normal.top),
-            ],
+            geometry: saved_geometry(normal, origin, monitor_dpi(monitor)),
             screen: info.szDevice,
             maximized: zoom.into(),
         };
@@ -311,7 +347,7 @@ impl Desktop {
         self.emit(BEGIN_EXIT, &[]);
         self.remember();
         let web = self.web.get();
-        if unsafe { webview::document_source(web) }.is_some_and(|uri| uri.starts_with(ORIGIN)) {
+        if unsafe { webview::document_source(web) }.is_some_and(|uri| webview::window_document(&uri)) {
             let mut bytes = [0u8; 12];
             let status = unsafe {
                 BCryptGenRandom(
@@ -429,10 +465,18 @@ impl Desktop {
             }
             WM_COMMAND | WM_SYSCOMMAND if wp == EXIT => self.quit(),
             CAN_REOPEN => return isize::from(!self.exiting.get()),
+            WRIST_TRANSPORT if !self.exiting.get() => {
+                webview::wrist_transport(self.web.get(), wp);
+            }
+            WRIST_VOLUME if !self.exiting.get() => webview::wrist_volume(self.web.get(), wp),
+            WEB_COVER_READY if !self.exiting.get() => webview::web_cover_ready(self.web.get()),
             FINISH => {
                 if self.exiting.get() {
                     self.finish();
                 }
+            }
+            WM_TIMER if wp == webview::PLAYBACK_MEMORY_TIMER => {
+                webview::playback_memory_tick(self.web.get());
             }
             WM_TIMER if wp == EXIT_TIMER => {
                 if self.exiting.get() {
@@ -451,6 +495,9 @@ impl Desktop {
             WM_SIZE => {
                 self.visible(wp != SIZE_MINIMIZED as usize && IsWindowVisible(hwnd) != 0);
                 if wp != SIZE_MINIMIZED as usize {
+                    if !self.full() {
+                        self.was_maximized.set(wp == SIZE_MAXIMIZED as usize);
+                    }
                     self.resize();
                 }
                 self.send_window_state(false);
@@ -618,6 +665,7 @@ pub unsafe extern "C" fn lummix_desktop_create(
             right: x + width,
             bottom: y + height,
         }),
+        was_maximized: Cell::new(false),
         previous: Cell::new(None),
         last_web_state: Cell::new(None),
         shell_restart: RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -707,6 +755,7 @@ pub unsafe extern "C" fn lummix_desktop_show(token: *const c_void, maxed: i32, n
         } else {
             SW_SHOWNORMAL
         };
+        desktop.was_maximized.set(maxed != 0);
         let show = match (
             startup.dwFlags & STARTF_USESHOWWINDOW != 0,
             startup.wShowWindow as i32,
@@ -937,21 +986,97 @@ mod tests {
     }
 
     #[test]
-    fn logical_window_placement_preserves_dpi_and_negative_work_areas() {
+    fn first_open_fits_monitor_work_area_at_windows_scale() {
+        for (w, h, dpi, expected) in [
+            (1920, 1080, 96, [269, 113, 1382, 805]),
+            (1920, 1080, 144, [120, 50, 1680, 907]),
+            (1920, 1080, 192, [96, 49, 1728, 886]),
+            (2560, 1440, 96, [358, 153, 1843, 1086]),
+            (2560, 1440, 144, [358, 144, 1843, 1080]),
+            (2560, 1440, 192, [160, 67, 2240, 1210]),
+            (3840, 2160, 96, [537, 232, 2765, 1647]),
+            (3840, 2160, 144, [537, 229, 2765, 1629]),
+            (3840, 2160, 192, [537, 227, 2765, 1610]),
+        ] {
+            let area = RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h - window::scaled(48, dpi),
+            };
+            assert_eq!(
+                placement(&[f64::NAN; 4], area, dpi),
+                expected,
+                "{w}x{h} at {dpi} dpi"
+            );
+        }
+        let upper = RECT {
+            left: 679,
+            top: -1440,
+            right: 3239,
+            bottom: -48,
+        };
+        assert_eq!(placement(&[], upper, 96), [1037, -1287, 1843, 1086]);
+    }
+
+    #[test]
+    fn saved_user_geometry_takes_precedence_and_survives_taskbar_and_dpi_changes() {
         let left = RECT {
             left: -1920,
             top: -50,
             right: 0,
             bottom: 1030,
         };
-        assert_eq!(placement(&[], left, 96.0), [-1600, 75, 1280, 830]);
         assert_eq!(
-            placement(&[-5000.0, 5000.0, 100.0, 900.0], left, 144.0),
-            [-1920, -50, 330, 1080]
+            placement(&[-5000.0, 5000.0, 100.0, 900.0], left, 144),
+            [-1920, -50, 480, 1080]
         );
         assert_eq!(
-            placement(&[100.0, 100.0, 800.0, 400.0], left, 144.0),
+            placement(&[100.0, 100.0, 800.0, 400.0], left, 144),
             [-1770, 100, 1200, 600]
+        );
+        // Native resizing permits 320 logical pixels. A restart must keep this width.
+        assert_eq!(
+            placement(&[0., 0., 320., 360.], left, 96),
+            [-1920, -50, 320, 360]
+        );
+        let panel = RECT {
+            left: -1920,
+            top: -1080,
+            right: 0,
+            bottom: 0,
+        };
+        let work = RECT {
+            left: -1848,
+            top: -1044,
+            ..panel
+        };
+        let normal = RECT {
+            left: -1803,
+            top: -969,
+            right: -603,
+            bottom: -369,
+        };
+        let system_restore = RECT {
+            left: -1875,
+            top: -1005,
+            right: -675,
+            bottom: -405,
+        };
+        let saved = saved_geometry(normal, work, 144);
+        assert_eq!(saved, [30., 50., 800., 400.]);
+        assert_eq!(saved_geometry(system_restore, panel, 144), saved);
+        assert_eq!(placement(&saved, work, 144), [-1803, -969, 1200, 600]);
+        assert_eq!(placement(&saved, work, 96), [-1818, -994, 800, 400]);
+        let primary = RECT {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2088,
+        };
+        assert_eq!(
+            placement(&[404.67, 88., 1871.33, 896.67], primary, 144),
+            [607, 132, 2807, 1345]
         );
     }
 

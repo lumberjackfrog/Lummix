@@ -2,6 +2,8 @@
 
 Lummix captures the selected microphone and the verified Spotify renderer, mixes them in Rust, and writes stereo audio to the selected VB-CABLE endpoint. The process-loopback worker, packet queue, speech detector, gain ramps, limiter and device callback run without a Python callback. The capture and render threads use a bounded queue. The capture worker checks the process creation time and discards its old queue when the selected renderer changes.
 
+Starting in Lummix 1.0.10, the desktop audio helper waits for the saved recording endpoint, a verified Spotify audio source and the signed VB-CABLE pair before opening a live route. It retries with the same recording endpoint after a device interruption. Closing the window to the tray keeps the route active. **Pause mix** releases the capture streams and saves the pause for the next launch. The route starts with output muted until the helper applies the current gain and mute settings.
+
 ![Before and after timings, memory use and installer size for the Lummix Rust conversion](rust-benchmarks.png)
 
 ## Measurements

@@ -16,11 +16,13 @@ fn valid_host(headers: &[Header]) -> bool {
         && hosts.next().is_none()
 }
 
-fn reply(status: u16, mime: &'static str, data: Vec<u8>) -> Response<Cursor<Vec<u8>>> {
+fn reply(status: u16, mime: &'static str, data: Vec<u8>, frame_policy: &'static str) -> Response<Cursor<Vec<u8>>> {
     let headers = [
         ("Content-Type", mime),
         ("X-Content-Type-Options", "nosniff"),
         ("Cache-Control", "no-store"),
+        ("Content-Security-Policy", frame_policy),
+        ("Referrer-Policy", "no-referrer"),
     ]
     .map(|(name, value)| Header::from_bytes(name, value).expect("valid static HTTP header"));
     let length = data.len();
@@ -41,7 +43,7 @@ fn response(request: &Request, root: &Path) -> Response<Cursor<Vec<u8>>> {
         request.url(),
         root,
     );
-    reply(result.status, result.mime, result.body)
+    reply(result.status, result.mime, result.body, studio_response::frame_policy(request.url()))
 }
 
 pub fn serve(server: Server, root: &Path) -> io::Result<()> {

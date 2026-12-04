@@ -253,7 +253,8 @@ pub(super) fn item_url(value: &str) -> Option<String> {
     .then(|| format!("https://open.spotify.com/{path}"))
 }
 
-fn thumbnail_url(value: &str) -> Option<&str> {
+pub fn thumbnail_url(value: &str) -> Option<&str> {
+    if value.len() > 512 { return None; }
     let (host, image) = value.strip_prefix("https://")?.split_once("/image/")?;
     let cdn_host = host
         .strip_prefix("image-cdn-")
@@ -377,6 +378,17 @@ unsafe extern "C" fn lummix_media_artwork_cache_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires Spotify's public artwork CDN"]
+    fn public_web_thumbnail_decodes_without_a_player_or_browser_profile() {
+        let url = "https://image-cdn-fa.spotifycdn.com/image/ab67616d00001e029e1cfc756886ac782e363d79";
+        let cover = web_cover(url).expect("fetching a public Spotify album thumbnail");
+        assert!(cover.starts_with("data:image/jpeg;base64,/9j/"));
+        let bytes = STANDARD.decode(cover.split_once(',').unwrap().1).unwrap();
+        assert!(bytes.len() > 1024 && bytes.len() < MAX_BYTES);
+        println!("Public Spotify thumbnail decoded and re-encoded as {} JPEG bytes.", bytes.len());
+    }
 
     #[test]
     fn checks_cdn_and_rate_limits_cover_failures() {
@@ -574,7 +586,7 @@ mod download {
         }
     }
 
-    pub(super) fn fetch(item: &str) -> Option<Vec<u8>> {
+    pub(super) fn fetch(item: &str) -> Option<(Vec<u8>, String)> {
         let item = item_url(item)?;
         let began = Instant::now();
         let path = format!(
@@ -589,27 +601,33 @@ mod download {
         )
         .ok()?;
         let meta: Value = serde_json::from_slice(&response).ok()?;
-        let url = thumbnail_url(meta["thumbnail_url"].as_str()?)?;
-        let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
-        get(
+        let url = meta["thumbnail_url"].as_str()?;
+        Some((thumbnail(url, began + Duration::from_secs(4))?, url.to_owned()))
+    }
+
+    pub(super) fn thumbnail(url: &str, deadline: Instant) -> Option<Vec<u8>> {
+        let (host, path) = thumbnail_url(url)?.strip_prefix("https://")?.split_once('/')?;
+        let bytes = get(
             host,
             &format!("/{path}"),
             MAX_BYTES,
-            began + Duration::from_secs(4),
+            deadline,
         )
-        .ok()
+        .ok()?;
+        Some(bytes)
     }
 }
 
-pub(super) fn fetch_cover(item: &str) -> Option<Vec<u8>> {
-    use std::{sync::mpsc, thread, time::Duration};
-    let (send, read) = mpsc::sync_channel(1);
-    let item = item_url(item)?;
-    thread::Builder::new()
-        .name("Lummix artwork HTTP".into())
-        .spawn(move || {
-            let _ = send.send(download::fetch(&item));
-        })
-        .ok()?;
-    read.recv_timeout(Duration::from_secs(4)).ok().flatten()
+pub(super) fn fetch_cover(item: &str) -> Option<(Vec<u8>, String)> {
+    download::fetch(item)
+}
+
+/// Fetch only public Spotify cover images, without sharing the WebView profile or its credentials.
+pub fn web_cover(source: &str) -> Option<String> {
+    let bytes = if thumbnail_url(source).is_some() {
+        download::thumbnail(source, std::time::Instant::now() + std::time::Duration::from_secs(4))?
+    } else {
+        fetch_cover(source)?.0
+    };
+    encode(&bytes)
 }

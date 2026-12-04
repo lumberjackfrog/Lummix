@@ -15,7 +15,7 @@ from mix_duck_http import MixDucking
 from mix_gains_http import MixOutput
 import profile_save
 import spotify_locations as spotify
-from studio_preferences import StudioPreferences
+from studio_preferences import StudioPreferences, checked
 
 
 class Recovery(unittest.TestCase):
@@ -23,6 +23,48 @@ class Recovery(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.gains = self.root / "output-gains.json"
         self.backup = self.root / "settings-backup.json"
+
+    def test_studio_reader_accepts_native_chatbox_format_without_losing_legacy_choices(self):
+        settings = {"snap": 5, "vrchatNowPlaying": True, "vrchatCaptionFormat": "custom-2",
+                    "vrchatMusicNote": False, "vrchatClearOnPause": True, "vrchatDestination": "relay",
+                    "vrchatOscPort": 65535, "vrchatUpdateSeconds": 5, "vrchatRepeatSeconds": 300,
+                    "vrchatTemplate1": "{title}\r\n{artist}", "vrchatTemplate2": "🎧 {title}"}
+        self.assertEqual(checked(settings), settings)
+        for key, value in (("vrchatOscPort", True), ("vrchatOscPort", 0), ("vrchatDestination", "remote"),
+                           ("vrchatUpdateSeconds", 4), ("vrchatRepeatSeconds", 14),
+                           ("vrchatTemplate1", "x\t{title}"), ("vrchatTemplate2", "x\u2067🎵"),
+                           ("vrchatTemplate3", "x\u2028" * 9 + "x"),
+                           ("vrchatTemplate3", "😀" * 151)):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                checked({key: value})
+
+    def test_studio_reader_round_trips_web_sleep_with_existing_preferences(self):
+        output = SimpleNamespace(path=self.gains)
+        prefs = StudioPreferences(output)
+        existing = {"snap": 5, "spotifyPlayer": "web"}
+        prefs.path.write_text(json.dumps({"settings": existing}))
+        self.assertEqual(prefs.read(), existing)
+        for enabled in (True, False):
+            settings = existing | {"spotifyWebSleep": enabled}
+            prefs.save(checked(settings))
+            self.assertEqual(StudioPreferences(output).read(), settings)
+        for invalid in ("false", 1, None):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                checked({"spotifyWebSleep": invalid})
+
+    def test_stored_spotify_choice_upgrade_and_fresh_default(self):
+        prefs = StudioPreferences(SimpleNamespace(path=self.gains))
+        self.assertEqual(prefs.read(), {"spotifyPlayer": "web"})
+        self.assertFalse(prefs.path.exists())
+        for prior in ({}, {"spotifyPlayer": "soloist"}, {"spotifyPlayer": "desktop"}):
+            original = {"snap": 5, "spotifyWebMemorySaver": False, **prior}
+            prefs.path.write_text(json.dumps({"settings": original}))
+            effective = original | {"spotifyPlayer": "web"}
+            self.assertEqual(prefs.read(), effective)
+            self.assertEqual(json.loads(prefs.path.read_bytes())["settings"], effective)
+        for retired in ("soloist", "desktop"):
+            with self.assertRaises(ValueError):
+                checked({"spotifyPlayer": retired})
 
     def test_legacy_import_damage_and_restart(self):
         self.gains.write_text('{"revision":7,"gains":{"micGain":160,"musicMuted":true}}')
@@ -40,7 +82,7 @@ class Recovery(unittest.TestCase):
         mic.path.write_text("[]")
         restarted = MixOutput(self.gains, Mock())
         self.assertEqual((160, True, 7), (restarted.gains["micGain"], restarted.gains["musicMuted"], restarted.revision))
-        self.assertEqual({"snap": 5, "closeToTray": False}, StudioPreferences(restarted).read())
+        self.assertEqual({"snap": 5, "closeToTray": False, "spotifyPlayer": "web"}, StudioPreferences(restarted).read())
         self.assertEqual(14, MixDucking(restarted, Mock()).settings["depthDb"])
         self.assertEqual("fixture device", MicRoutes(restarted).saved)
         self.assertTrue(all(p.is_file() for p in (self.gains, prefs.path, duck.path, mic.path)))

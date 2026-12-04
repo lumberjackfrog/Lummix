@@ -9,6 +9,27 @@ import time
 import winreg
 
 import requests
+from pycaw.constants import DEVICE_STATE, EDataFlow
+from pycaw.pycaw import AudioUtilities
+
+
+def verified_capture_name(continuation, status):
+    """Require the post-install name to be the one a player can actually select."""
+    name = continuation.get("captureName")
+    assert continuation.get("state") == "ready" and status.get("ready") is True, (continuation, status.get("state"))
+    assert isinstance(name, str) and name.split(" (", 1)[0] == "Lummix", (
+        f"VRChat microphone was not named Lummix: {name!r}"
+    )
+    assert continuation.get("captureAlias") == status.get("captureAlias") == "ready", (
+        continuation.get("captureAlias"), status.get("captureAlias")
+    )
+    endpoint = (status.get("endpoints") or {}).get("capture")
+    assert status.get("captureName") == endpoint == name, "Setup reported inconsistent microphone names"
+    devices = AudioUtilities.GetAllDevices(EDataFlow.eCapture.value, DEVICE_STATE.ACTIVE.value)
+    assert sum(device.FriendlyName == name for device in devices) == 1, (
+        f"Expected one active Windows microphone named {name!r}"
+    )
+    return name
 
 
 def verify(exe):
@@ -106,8 +127,9 @@ def verify(exe):
             else:
                 raise RuntimeError("Setup did not finish rechecking the cable")
             now = status()
+            windows_capture = None
             if now["state"] == "ready":
-                assert continuation["state"] == "ready" and continuation["captureName"], continuation
+                windows_capture = verified_capture_name(continuation, now)
             else:
                 assert continuation["state"] == "attention", continuation
         assert not resume_file.exists() and startup_value(resume_value) is None
@@ -127,6 +149,7 @@ def verify(exe):
             assert "vbmme" in packages.lower() and "vb-audio" in packages.lower(), "Driver package missing"
         report = {"states": states, "afterAppRestart": reopened["state"],
                   "sameBootRetained":True, "simulatedNewBoot":continuation,
+                  "verifiedWindowsMicrophone":windows_capture,
                   "temporaryEntryRemoved":True, "normalStartupPreserved":True,
                   "driver": json.loads(driver) if driver.strip() else "staged in Windows driver store"}
         (evidence / "first-driver.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

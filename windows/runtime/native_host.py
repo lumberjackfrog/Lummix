@@ -13,7 +13,10 @@ def library():
     elif os.environ.get("LUMMIX_HOST_DLL"):
         path = Path(os.environ["LUMMIX_HOST_DLL"]).resolve(strict=True)
     else:
-        path = Path(__file__).resolve().parents[2] / ".build/host/release/lummix_host.dll"
+        host = Path(__file__).resolve().parents[2] / ".build/host"
+        path = host / "x86_64-pc-windows-msvc/release/lummix_host.dll"
+        if not path.exists():
+            path = host / "release/lummix_host.dll"
     return ctypes.CDLL(str(path))
 
 

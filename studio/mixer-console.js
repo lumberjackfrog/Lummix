@@ -9,6 +9,10 @@
     play:'<path d="m7 4 13 8-13 8z" fill="currentColor" stroke="none"/>',pause:'<path d="M8 5v14m8-14v14" stroke-width="4"/>',
     stop:'<rect x="5.5" y="5.5" width="13" height="13" rx="2" fill="currentColor" stroke="none"/>',
     settings:'<path d="M3 6h7m6 0h5M3 12h2m6 0h10M3 18h11m6 0h1"/><circle cx="13" cy="6" r="2.5"/><circle cx="8" cy="12" r="2.5"/><circle cx="17" cy="18" r="2.5"/>',
+    chatbox:'<path d="M20 14a3 3 0 0 1-3 3h-7l-5 4v-5a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3zM7.5 9h8M7.5 12h5"/>',
+    wrist:'<rect x="5" y="6" width="14" height="12" rx="3"/><path d="m8 6 1-4h6l1 4m-8 12 1 4h6l1-4M12 9v3l2 1"/>',
+    appearance:'<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/>',
+    window:'<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18"/>',
     previous:'<path d="M5 5v14m14-14L8 12l11 7z" fill="currentColor"/>',
     next:'<path d="M19 5v14M5 5l11 7-11 7z" fill="currentColor"/>',
     back15:'<path d="M5 8a8 8 0 1 1-1 7M4 3v5h5"/><text x="12" y="15.5" text-anchor="middle" font-size="8.1" font-weight="700" font-family="system-ui" fill="currentColor" stroke="none">15</text>',
@@ -31,127 +35,18 @@
     const b=el(id),mark=document.createElement('i'),label=document.createElement('span');
     label.className='button-label';label.textContent=b.textContent;mark.className='glyph';icon(mark,key);b.replaceChildren(mark,label);
   }
-  const spotifyOrigin='http://127.0.0.1:41838';
   const setupBridge=(()=>{
     try {return new URL(top.location.href).searchParams.get('app')==='1'?top.chrome?.webview:null;}
     catch {return null;}
   })();
-  let spotifySetupPhase='idle';
-  const setupMessages={checking:'Checking for Spotify…',downloading:'Getting Spotify desktop from Spotify…',
-    installing:'Installing Spotify desktop…',installed:'Spotify desktop is installed. Sign in to Spotify to play music.',
-    opened:'Opening Spotify. Sign in if asked.',failed:'Spotify setup couldn’t finish. Try again or download directly from Spotify.',
-    unconfirmed:'Spotify setup is still unconfirmed. Finish any open Spotify installer, then check again.',
-    elevated:'Reopen Lummix normally to set up Spotify for your Windows account.'};
-  const missingPlayer=info=>info?.installationKnown===true && !info.installations?.length && !['ready','detected','ambiguous'].includes(info.state);
-  function paintPlayerSetup(missing){
-    const busy=['checking','downloading','installing'].includes(spotifySetupPhase);
-    const problem=['failed','unconfirmed','elevated'].includes(spotifySetupPhase);
-    const connected=['ready','detected'].includes(currentPlayer?.state);
-    const message=connected?'':setupMessages[spotifySetupPhase]||'';
-    for(const id of ['player-setup-status','setup-player-status']){
-      el(id).textContent=message;el(id).hidden=!message;
-    }
-    const unknown=!currentPlayer?.installationKnown && !currentPlayer?.installations?.length && currentPlayer?.state!=='ambiguous';
-    el('install-player').hidden=!setupBridge || connected || (!missing && !problem && !unknown);
-    el('install-player').textContent=missing?'Install Spotify desktop':'Set up Spotify';
-    el('install-player').disabled=busy;
-    el('download-player').hidden=connected || !((!setupBridge && missing) || problem);
-    el('setup-player-help').hidden=connected || !problem;
-  }
-  if(setupBridge){
-    setupBridge.addEventListener('message',({data})=>{
-      if(data?.type!=='lummix-spotify-setup')return;
-      const changed=spotifySetupPhase!==data.phase;
-      spotifySetupPhase=data.phase;
-      paintPlayerSetup(missingPlayer(currentPlayer));
-      if(changed && ['installed','opened','ready'].includes(data.phase))scanPlayer(true);
-    });
-    el('install-player').addEventListener('click',event=>{if(event.isTrusted)setupBridge.postMessage('spotify-setup');});
-  }
-  let currentPlayer=null, actions;
-  const loadActions=window.LumControls.then(controls=>{actions=controls.actions; return actions;}).catch(()=>null);
-  const transportActions={'media-back':['seekBack15','canSeek'],'media-forward':['seekForward15','canSeek'],'media-next':['next','canNext'],'media-previous':['previous','canPrevious'],'media-stop':['stop','canStop']};
-  let lastArtworkId=null, lastArtwork=null, artworkRetry=0, retryTrack='', retries=0;
+  let actions;
+  const loadActions=window.LumControls.then(controls=>{actions=controls.actions;return actions;}).catch(()=>null);
   async function query(url,options={}){
     const result=await fetch(url,{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(12000),...options});
     if(!result.ok)throw new Error(String(result.status));
     return result.json();
   }
   function busy(button,yes){button.disabled=yes;button.setAttribute('aria-busy',String(yes));}
-  function drawPlayer(info){
-    if(info?.artworkId && info.artworkId===lastArtworkId && info.artwork===undefined){
-      info={...info,artwork:lastArtwork};
-    }
-    currentPlayer=info;
-    lastArtworkId=info?.artworkId||null;lastArtwork=info?.artwork||null;
-    const ready=info?.state==='ready', editions=info?.installations||[];
-    const detected=info?.state==='detected';
-    el('player-connection').hidden=!(ready || detected);
-    if(ready || detected){
-      el('player-edition').textContent=info.edition==='store'?'Microsoft Store':info.edition==='desktop'?'Spotify desktop':'Spotify';
-      el('player-playback-state').textContent=detected?'Running on this PC':info.playing?'Playing':'Not playing';
-    }
-    const missing=missingPlayer(info);
-    const song=ready ? [info.title,info.artist].filter(Boolean).join(' · ') : '';
-    el('spotify-summary').textContent=ready?'':detected?'Local player running':missing?'Get Spotify for Windows':editions.length?'Installed on this PC':'Personal player';
-    el('spotify-summary').hidden=ready;
-    el('connect-spotify').querySelector('strong').textContent=ready?'Spotify connected':detected?'Spotify detected':editions.length?'Spotify installed':'Connect Spotify';
-    const states={no_session:editions.length?'Open Spotify and play a track to connect.':'Open Spotify, then check again.',unsupported:'Windows media controls are unavailable on this PC.',ambiguous:'Pause the other Spotify player, then check again.',unavailable:'The local player is unavailable.'};
-    el('player-result').textContent=ready?(song||'Spotify is connected.') : detected?'Lummix found Spotify. You can start a mix and use Spotify’s playback controls while Windows reconnects.':missing?'Spotify isn’t installed on this PC.':states[info?.state]||'Couldn’t reach the local player connection.';
-    paintPlayerSetup(missing);
-    el('open-player').hidden=!(detected || info?.transportSource==='spotify_window' || (editions.length && info?.state==='no_session'));
-    const transport=el('personal-transport'), shortcut=el('spotify-play');
-    transport.hidden=!ready;transport.disabled=!ready || (info.playing?!info.canPause:!info.canPlay);
-    transport.textContent=ready && info.playing?'Pause Spotify':'Play Spotify';
-    const label=ready && info.playing?'Pause Spotify':'Play Spotify';
-    shortcut.setAttribute('aria-label',label);shortcut.title=label;
-    const actionPending=actions?.spotify.writing();
-    icon(shortcut.querySelector('.glyph'),info?.playing?'pause':'play');shortcut.disabled=actionPending || !ready || transport.disabled;
-    for(const [id,[,cap]] of Object.entries(transportActions)){el(id).disabled=actionPending || !ready || !info[cap];}
-    window.LumGlobalPulse?.bind(info);
-    const media={state:info?.state||'unavailable',playing:Boolean(info?.playing),canPlay:Boolean(info?.canPlay),canPause:Boolean(info?.canPause),canPrevious:Boolean(info?.canPrevious),canNext:Boolean(info?.canNext),title:info?.title||'',artist:info?.artist||'',artwork:info?.artwork||'',itemUrl:info?.itemUrl||''};
-    const prev=window.LumSpotifyMedia;
-    if(!prev || Object.keys(media).some(key=>media[key]!==prev[key])){
-      window.LumSpotifyMedia=media;
-      document.dispatchEvent(new CustomEvent('lum-spotify-media',{detail:media}));
-      publishWristMedia();
-    }
-    const track=ready && info.transportSource!=='spotify_window'?JSON.stringify([media.title,media.artist]):'';
-    if(track!==retryTrack){clearTimeout(artworkRetry);artworkRetry=0;retries=0;retryTrack=track;}
-    if(media.artwork || !track){clearTimeout(artworkRetry);artworkRetry=0;}
-    else if(!artworkRetry && retries<2 && !document.hidden){
-      // Spotify sometimes publishes the track before its thumbnail.
-      artworkRetry=setTimeout(()=>{artworkRetry=0;if(!document.hidden)scanPlayer(true);},++retries*1200);
-    }
-  }
-  async function scanPlayer(quiet=false){
-    const gate=(actions||await loadActions)?.spotify;
-    const epoch=gate?.read();
-    if(!epoch)return false;
-    if(!quiet){busy(el('retry-player'),true);el('player-result').textContent='Looking for Spotify…';}
-    try{const snapshot=await query(spotifyOrigin+'/spotify/status'+(lastArtworkId?'?artworkId='+encodeURIComponent(lastArtworkId):''));if(!gate.current(epoch))return false;drawPlayer(snapshot);return true;}
-    catch{if(gate.current(epoch))drawPlayer(null);return false;}finally{gate.finishRead(epoch);busy(el('retry-player'),false);}
-  }
-  function openPlayer(){el('player-connect-dialog').showModal();setupBridge?.postMessage('spotify-setup-state');scanPlayer();}
-  el('connect-spotify').onclick=openPlayer;
-  el('retry-player').onclick=()=>scanPlayer();
-  el('spotify-play').onclick=()=>{if(currentPlayer?.state==='ready')el('personal-transport').click();};
-  async function control(action){
-    const gate=actions?.spotify;
-    if(currentPlayer?.state!=='ready' || !gate?.write())return;
-    busy(el('personal-transport'),true);busy(el('spotify-play'),true);
-    for(const id of Object.keys(transportActions))el(id).disabled=true;
-    try{
-      const snapshot=await query(spotifyOrigin+'/spotify/control',{method:'POST',headers:{'Content-Type':'application/json','X-Lum-Spotify-Token':currentPlayer.token},body:JSON.stringify({action})});
-      gate.finishWrite();drawPlayer(snapshot);el('transport-message').textContent='';
-    }catch{
-      gate.finishWrite();drawPlayer(currentPlayer);
-      el('transport-message').textContent='Spotify could not complete that action.';
-      await scanPlayer(true);
-    }finally{for(const id of ['personal-transport','spotify-play'])el(id).removeAttribute('aria-busy');}
-  }
-  el('personal-transport').onclick=()=>control(currentPlayer?.playing?'pause':'play');
-  for(const [id,[action]] of Object.entries(transportActions))el(id).onclick=()=>control(action);
   function listEntry(parent,heading,items){
     if(!items.length)return;
     const title=document.createElement('strong'),list=document.createElement('ul');title.textContent=heading;
@@ -171,52 +66,81 @@
     unavailable:['Couldn’t check VB-CABLE','Reopen Lummix or check again.'],
     'restart-needed':['Restart Windows to finish','Lummix will finish checking the virtual microphone when you sign in.']
   };
-  const micPanelOpen=()=>el('mic-connect-dialog').open||el('settings-dialog').open;
+  const settingsDialog=el('settings-dialog');
+  const audioSettingsOpen=()=>settingsDialog.open && settingsDialog.dataset.category==='audio';
+  const micPanelOpen=audioSettingsOpen;
   const currentScan=version=>actions?.setup.current(version) && micPanelOpen();
-  const micSource=el('mic-recording-source'),micButton=el('mic-live-action');
-  const micURL=spotifyOrigin+'/mix/mic';
+  const micSource=el('mic-recording-source'),micSave=el('save-mic-source'),micButton=el('mic-live-action');
+  const mixOrigin='http://127.0.0.1:41838';
+  const micURL=mixOrigin+'/mix/mic';
   const captureStates={
-    off:['Mix off','Start the mix to send your microphone and available Spotify audio to VRChat.'],
-    waiting_spotify:['Waiting for Spotify','Your mic is live. Open Spotify on this PC to add it to the mix.'],
+    off:['Mix off',''],
+    web_unavailable:['Mic only','Open the Spotify library in Lummix to connect its audio.'],
+    waiting_spotify:['Waiting for Spotify','Your mic is live. Play a song in the Lummix library to add music.'],
     connecting:['Connecting','Your mic is live. Connecting to Spotify audio…'],
     waiting_audio:['Waiting for audio','Your mic is live. Waiting for sound from Spotify on this PC.'],
     receiving:['In the mix','Spotify audio is reaching the mix.'],
     unsupported:['Mic only','Your mic is live. This Windows installation does not support Spotify audio capture.'],
     unavailable:['Mic only','Your mic is live. Spotify audio capture is unavailable.'],
+    personal_only:['Mic-only mix','Only your microphone is being sent to VRChat.'],
     ambiguous:['Choose one player','Your mic is live. Close the extra Spotify player so Lummix can select one.'],
-    direct_to_cable:['Direct to cable','Spotify is already on VB-CABLE. In Windows Settings → System → Sound → Volume mixer, set Spotify’s output to your headphones. Lummix can then mix and duck it.']
+    direct_to_cable:['Direct to cable','Spotify is routed directly to VB-CABLE. Choose your headphones for Spotify in Windows Settings → System → Sound → Volume mixer.']
   };
   function showCapture(value){
     const item=captureStates[value]||['Status unknown','Spotify audio routing could not be confirmed.'];
-    state.spotifyRouteLabel=item[0];el('mix-spotify-status').textContent=item[1];
+    state.spotifyRouteLabel=item[0];
+    const status=el('mix-spotify-status');
+    if(status.textContent!==item[1])status.textContent=item[1];
     if(value==='off')state.nativeMixActive=false;
     else if(captureStates[value])state.nativeMixActive=true;
     el('music-state').textContent=state.spotifyMuted?'Output muted':item[0];
+    window.LumSpotifySource.capture(value);
   }
   window.addEventListener('lum-mix-capture',({detail})=>{
     showCapture(detail?.state);
     if(captureStates[detail?.state])quickState(detail.state!=='off',quickBusy);
   });
-  let micSnapshot=null,micNotice='',micPoll=0,ownedRoute=null;
-  let quickBusy=false, quickLive=false, resumeReady=false;
+  let micSnapshot=null,micNotice='',micPoll=0,draftMicId=null;
+  const checkURL=mixOrigin+'/mix/test';
+  let checkInfo=null,checkBusy=false,checkTimer=0,checkVersion=0,ownedCheck=null,checkMessage='';
+  let quickBusy=false, quickLive=false;
+  const autoStatus={
+    choose_mic:'Choose your microphone',
+    paused:'Mix paused',
+    pause_not_saved:'Mix paused for this session',
+    checking:'Checking mix readiness…',
+    waiting_cable:'Waiting for VB-CABLE',
+    waiting_mic:'Waiting for your saved microphone',
+    waiting_spotify:'Waiting for Spotify audio. Play a track to connect.',
+    ambiguous_spotify:'Close the extra Spotify player',
+    spotify_unsupported:'This Windows version cannot capture Spotify.',
+    retrying:'Audio route unavailable. Lummix will retry.',
+    restart_audio_helper:'Windows is refreshing the audio devices. Lummix will retry.',
+    route_start_failed:'Windows could not open the microphone and cable. Retrying…',
+    audio_driver_unavailable:'Lummix could not initialize Windows audio. Retrying…',
+    route_unavailable:'Waiting for Windows recording devices…',
+    saved_settings_unreadable:'Lummix could not read your audio settings.'
+  };
   function quickState(live,working=false){
     quickLive=live;
-    const label=working?'Setting up…':live?'Stop mix':resumeReady?'Start mix':'Set up Lummix';
+    const phase=micSnapshot?.autoMix?.status;
+    const label=working?'Setting up…':live || (phase && phase!=='choose_mic')?'Mix controls':'Set up Lummix';
     el('quick-mix-label').textContent=label;
     el('set-up-lummix').setAttribute('aria-label',label);
     el('set-up-lummix').setAttribute('aria-describedby','headset-summary');
     el('set-up-lummix').disabled=working;
-    el('set-up-lummix').title=live?'Stop sending your mic and music to the virtual microphone':'Set up the virtual microphone and start sending mic and Spotify audio';
+    el('set-up-lummix').title=live?'Open controls for the live mix':'Set up or manage the virtual microphone';
   }
   const micErrors={
+    audio_driver_unavailable:'Lummix could not initialize the Windows audio driver.',
     stop_before_select:'Stop the live mic before changing its recording device.',
     refresh_mix_settings:'Check the mic again before continuing.',
     cable_unavailable:'Finish virtual microphone setup before starting.',
     cable_restart_needed:'Restart Windows to finish virtual microphone setup.',
     no_input:'Connect a recording device, then check again.',
     selected_input_unavailable:'Reconnect your saved mic or choose another input.',
-    input_disconnected:'The recording device disconnected. Reconnect it and start the mic again.',
-    route_interrupted:'The audio route was interrupted. Check the devices before starting again.',
+    input_disconnected:'The recording device disconnected. Lummix will retry with the same device.',
+    route_interrupted:'The audio route was interrupted. Lummix will check the saved devices again.',
     restart_audio_helper:'Reopen Lummix to refresh Windows recording devices.',
     settings_not_saved:'The input choice could not be saved. Check again before starting.',
     saved_settings_unreadable:'The audio host could not read your saved input. Reopen Lummix and check again.',
@@ -224,7 +148,8 @@
     route_unavailable:'Windows could not open the local audio route. Check the devices and try again.',
     selection_changed:'The recording device changed. Check the selected input and try again.',
     route_start_failed:'Windows could not start this route. Check microphone access and the selected input.',
-    stop_failed:'Windows could not confirm the route stopped. Check again.'
+    test_in_progress:'Finish the private check before changing the live mix.',
+    pause_not_saved:'The mix stopped for this session. Save the pause again so it stays paused after reopening Lummix.',
   };
   function describeMicError(code,fallback){return micErrors[code]||fallback;}
   function paintInput(){
@@ -232,12 +157,16 @@
     const active=Boolean(s?.routeActive),selected=devices.find(d=>d.id===s?.selectedId);
     const live=devices.find(d=>d.id===s?.activeId);
     const saved=s?.mode==='manual'?s.savedId:null;
-    const choices=[['','Auto detect',false]];
+    const phase=s?.autoMix?.status;
+    const canManage=Boolean(setupBridge && s?.autoMix?.revision);
+    const choices=[['','Choose a microphone',true]];
     for(const d of devices){
       const hint=d.id===s.recommendedId?' · Recommended':d.kind==='headsetBridge'?' · Headset link':'';
       choices.push([d.id,d.name+hint,false]);
     }
     if(saved && !devices.some(d=>d.id===saved))choices.push([saved,'Saved microphone (disconnected)',true]);
+    const draftMissing=Boolean(draftMicId && draftMicId!==saved && !devices.some(d=>d.id===draftMicId));
+    if(draftMissing)choices.push([draftMicId,'Selected microphone (disconnected)',true]);
     const signature=JSON.stringify(choices);
     if(micSource.dataset.choices!==signature){
       micSource.replaceChildren(...choices.map(([id,name,disabled])=>{
@@ -245,64 +174,177 @@
       }));
       micSource.dataset.choices=signature;
     }
-    micSource.value=saved||'';
-    micSource.disabled=!s || active || actions?.mic.writing() || quickBusy || (!devices.length && !saved);
+    micSource.value=draftMicId??saved??'';
+    const dirty=draftMicId!==null && draftMicId!==(saved||'');
+    const testing=checkBusy || checkInfo?.state==='running';
+    micSource.disabled=!canManage || testing || actions?.mic.writing() || !devices.length;
+    const choice=draftMicId??saved;
+    micSave.disabled=micSource.disabled || !choice || !devices.some(d=>d.id===choice) ||
+      (!dirty && phase!=='choose_mic') || draftMissing;
     let note='';
-    if(s){
-      if(active)note='Stop the mic to change its recording device.';
+    if(!setupBridge)note='Open the Lummix desktop app to use your microphone.';
+    else if(s){
+      if(draftMissing)note='Reconnect the selected microphone or choose another.';
       else if(saved && !selected)note='Reconnect your saved mic or choose another recording device.';
-      else if(!selected)note='Connect a recording device, then choose Check again.';
-      else if(!saved){
-        const reason=selected.headset?'headset input':selected.defaultCommunications?'Windows communications default':selected.defaultInput?'Windows default input':'available input';
-        note='Auto detect selected '+selected.name+' ('+reason+').';
-      }else note=selected.kind==='headsetBridge'?'Saved on this PC. Connect the headset to its streaming app to use this input.':'Saved on this PC.';
+      else if(!devices.length)note='Connect a recording device.';
+      else if(phase==='choose_mic')note='Saving lets Lummix send this microphone to the virtual mic, including while Lummix is in the tray.';
+      else if(dirty)note='Save to switch to this microphone.';
+      else if(saved)note='Saved on this PC.';
     }
     el('mic-source-note').textContent=note;
-    micButton.textContent=active?'Stop mix':'Start mix';
-    micButton.title=active?'Stop sending the mix to VB-CABLE':'Send your mic and available Spotify audio to VB-CABLE';
-    micButton.disabled=!s?.token || actions?.mic.writing() || quickBusy || (!active && (!selected || !s.cableReady));
+    const paused=phase==='paused', pauseFailed=phase==='pause_not_saved';
+    micButton.textContent=paused?'Resume mix':pauseFailed?'Save pause':'Pause mix';
+    micButton.title=paused?'Allow Lummix to mix automatically':'Pause automatic mixing, including after reopening Lummix';
+    micButton.hidden=!canManage || !phase || phase==='choose_mic';
+    micButton.disabled=micButton.hidden || actions?.mic.writing() || (paused && (dirty || !selected || testing));
+    paintCheck(active || (canManage && Boolean(phase) && !paused && !pauseFailed && phase!=='choose_mic'),dirty,saved?selected:null);
     const status=el('mic-live-status');
     status.dataset.active=String(active);
-    status.textContent=!s?'Route status unavailable':active?'Mic live'+(live?' · '+live.name:''):!s.cableReady?'Waiting for VB-CABLE':'Mix stopped';
+    const liveLabel=(state.micMuted?'Mix live · Mic muted':'Mic live')+(live?' · '+live.name:'');
+    const routeLabel=!s?'Route status unavailable':active?liveLabel:autoStatus[phase]||'Mix off';
+    if(status.textContent!==routeLabel)status.textContent=routeLabel;
     if(s){
       showCapture(s.spotifyCapture ?? (active?'unknown':'off'));state.nativeMixActive=active;
       quickState(active,quickBusy);
-      if(s.cableReady && typeof s.captureName==='string' && s.captureName.trim()){
-        el('mic-endpoint').textContent=s.captureName;el('mic-route').hidden=false;
-      }
+      const captureKnown=s.cableReady && typeof s.captureName==='string' && s.captureName.trim();
+      el('mic-route').hidden=!captureKnown;
+      el('mic-endpoint').textContent=captureKnown?s.captureName:'';
     }
-    if(s && (active||s.cableReady))el('headset-summary').textContent=active?'Mic live'+(live?' · '+live.name:''):'Start mic + Spotify';
+    if(s && (phase || active))el('headset-summary').textContent=status.textContent;
     const message=micNotice||describeMicError(s?.error,'');
     el('mic-live-error').hidden=!message;el('mic-live-error').textContent=message;
   }
+  function paintCheck(live,dirty,selected){
+    const running=checkInfo?.state==='running';
+    el('private-check').hidden=!setupBridge || !checkInfo;
+    const button=el('test-mix');
+    button.textContent=running?'Stop test':'Test my mix';
+    button.disabled=checkBusy || quickBusy || (!running && (live || dirty || !selected || !micSnapshot?.token));
+    const levels=el('test-levels');
+    levels.hidden=!checkInfo || !['running','complete','stopped','interrupted'].includes(checkInfo.state);
+    if(!levels.hidden){
+      for(const key of ['mic','music','mix']){
+        const meter=el('test-level-'+key),peak=Number(checkInfo[key])||0;
+        const db=peak>0?20*Math.log10(peak):-Infinity;
+        meter.value=Math.max(0,Math.min(1,(db+60)/60));
+        const reading=db>=-60?Math.round(db)+' dBFS':'Silent';
+        meter.setAttribute('aria-valuetext',reading);meter.nextElementSibling.textContent=reading;
+      }
+    }
+    let message='Speak and play Spotify for an 8-second private check.';
+    if(!el('spotify-web-broadcast').checked)message='Speak into your microphone for an 8-second private check.';
+    if(live)message='Pause the mix to run a private check.';
+    else if(dirty)message='Save your microphone choice before testing.';
+    else if(running)message='Checking peak levels · '+checkInfo.secondsLeft+' s left';
+    else if(checkInfo?.state==='stopped')message='Test stopped.';
+    else if(checkInfo?.state==='interrupted')message='Microphone disconnected. Reconnect it and try again.';
+    else if(checkInfo?.state==='complete'){
+      const hints=[];
+      if(checkInfo.mic<.001)hints.push('Speak into the selected mic and try again.');
+      if(checkInfo.source==='personal_only'){
+        if(!hints.length)hints.push(checkInfo.mix<.001?'Microphone received. Check the mic mute button and gain.':'Your microphone reached the private mix.');
+      }else if(checkInfo.music<.001)hints.push(({
+        direct_to_cable:'Choose headphones for Spotify in Windows Volume mixer.',
+        ambiguous:'Close the extra Spotify player and try again.',
+        cable_unavailable:'Finish VB-CABLE setup to test Spotify.',
+        unsupported:'This Windows version supports microphone testing only.',
+        unavailable:'Spotify capture was unavailable. Reopen Spotify and try again.'
+      })[checkInfo.source]||'Play a track in Spotify and try again.');
+      if(!hints.length && checkInfo.mix<.001)hints.push('Both inputs arrived. Check your mute buttons and output gains.');
+      message=hints.join(' ')||'Mic and Spotify both reached your private mix.';
+    }
+    el('test-mix-status').textContent=checkMessage||message;
+  }
+  async function checkRequest(body,token,keepalive=false){
+    const response=await fetch(checkURL,body?{method:'POST',credentials:'omit',cache:'no-store',keepalive,
+      headers:{'Content-Type':'application/json','X-Lum-Mix-Token':token},body:JSON.stringify(body)}:
+      {credentials:'omit',cache:'no-store'});
+    const info=await response.json();
+    if(!response.ok)throw Error(info?.error||'test_unavailable');
+    return info;
+  }
+  function acceptCheck(info,version){
+    if(version!==checkVersion || !micPanelOpen())return;
+    clearTimeout(checkTimer);checkInfo=info;checkMessage='';paintInput();
+    if(info.state==='running')checkTimer=setTimeout(()=>readCheck(version),400);
+    else ownedCheck=null;
+  }
+  async function readCheck(version=checkVersion){
+    try{acceptCheck(await checkRequest(),version);}
+    catch{
+      if(version!==checkVersion || !micPanelOpen())return;
+      // A missing endpoint is normal when a newer UI is used with an older helper.
+      if(checkInfo?.state==='running'){
+        checkMessage='Connection lost. The private check stops automatically.';
+        checkInfo=null;endCheck();checkInfo={state:'idle'};paintInput();
+      }
+    }
+  }
+  function stopOwned(test){
+    return checkRequest({action:'stop',id:test.id},test.token,true).catch(()=>{});
+  }
+  function endCheck(){
+    ++checkVersion;clearTimeout(checkTimer);
+    if(ownedCheck)stopOwned(ownedCheck);
+    ownedCheck=null;checkBusy=false;checkInfo=null;
+  }
+  window.addEventListener('pagehide',endCheck);
+  el('test-mix').onclick=async event=>{
+    if(!event.isTrusted || !setupBridge || checkBusy || !micSnapshot?.token)return;
+    const token=micSnapshot.token, stop=checkInfo?.state==='running',version=++checkVersion;
+    checkBusy=true;checkMessage='';clearTimeout(checkTimer);paintInput();
+    try{
+      const info=await checkRequest(stop?{action:'stop',id:checkInfo.id}:{action:'start'},token);
+      if(version!==checkVersion || !micPanelOpen()){
+        if(!stop && info.state==='running')await stopOwned({id:info.id,token});
+        return;
+      }
+      if(!stop && info.state==='running')ownedCheck={id:info.id,token};
+      acceptCheck(info,version);
+    }catch(error){
+      if(version===checkVersion)checkMessage=describeMicError(error.message,'Couldn’t run the private check. Try again.');
+    }finally{
+      if(version===checkVersion){checkBusy=false;paintInput();if(stop && checkInfo?.state==='running')readCheck(version);}
+    }
+  };
+  window.addEventListener('pagehide',endCheck);
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)endCheck();
+    else if(micPanelOpen())readCheck();
+  });
   async function readInput(){
     const gate=(actions||await loadActions)?.mic;
-    if(!micPanelOpen())return;
+    if(!micPanelOpen() && !setupBridge)return;
     const version=gate?.read();
     if(!version)return;
     try{
       const s=await query(micURL);
-      if(!gate.current(version) || !micPanelOpen())return;
+      if(!gate.current(version))return;
       micSnapshot=Array.isArray(s.inputs) && typeof s.token==='string'?s:null;
     }catch{if(!gate.current(version))return;micSnapshot=null;}
     finally{gate.finishRead(version);}
     paintInput();
   }
-  async function changeInput(body){
+  async function changeInput(action,id){
     const gate=actions?.mic;
-    if(!micSnapshot?.token || !gate?.write())return;
+    const revision=micSnapshot?.autoMix?.revision;
+    if(!setupBridge || !revision || !micSnapshot?.token || !gate?.write())return;
+    const body=action==='choose'?{action,id,revision}:{action,revision};
     const token=micSnapshot.token;
     micNotice='';paintInput();
-    el('mic-live-status').textContent={select:'Saving input…',setup:'Setting up your mix…',start:'Starting mix…',stop:'Stopping mix…'}[body.action];
+    el('mic-live-status').textContent={choose:'Saving microphone…',pause:'Pausing mix…',resume:'Resuming automatic mixing…'}[action];
     try{
       const response=await fetch(micURL,{method:'POST',cache:'no-store',credentials:'omit',
         headers:{'Content-Type':'application/json','X-Lum-Mix-Token':token},
-        body:JSON.stringify(body),signal:AbortSignal.timeout(['setup','start'].includes(body.action)?35000:18000)});
+        body:JSON.stringify(body),signal:AbortSignal.timeout(18000)});
       const s=await response.json();
       micSnapshot=Array.isArray(s.inputs) && typeof s.token==='string'?s:null;
-      if(response.ok && ['start','setup'].includes(body.action) && s.routeActive && typeof s.ownerToken==='string')ownedRoute={token,ownerToken:s.ownerToken};
+      if(response.ok && action==='choose'){
+        if(micSnapshot && s.mode==='manual' && s.savedId===id){
+          draftMicId=null;
+        }else micNotice='Couldn’t confirm the saved microphone. Check again.';
+      }
       if(s.aliasError)micNotice='Windows kept the current microphone name. Choose the name shown below in VRChat.';
-      if(response.ok && body.action==='stop' && !s.routeActive)ownedRoute=null;
       if(!response.ok)micNotice=describeMicError(s.error,'The audio host could not complete that action. Check again.');
     }catch{
       micSnapshot=null;micNotice='Couldn’t confirm the route change. Check again to see its current state.';
@@ -311,31 +353,18 @@
       if(!micSnapshot)readInput();
     }
   }
-  micSource.addEventListener('change',()=>changeInput({action:'select',id:micSource.value||null}));
-  let routeTask=null, releaseTask=null;
-  micButton.addEventListener('click',()=>{
-    if(micSnapshot?.routeActive)routeTask=changeInput({action:'stop'});
-    else if(micSnapshot?.selectedId)routeTask=changeInput({action:'start',id:micSnapshot.selectedId});
+  micSource.addEventListener('change',()=>{
+    draftMicId=micSource.value;micNotice='';paintInput();
   });
-  window.releaseLummixAudio=()=>{
-    if(releaseTask)return releaseTask;
-    releaseTask=(async()=>{
-      if(routeTask)await routeTask;
-      if(!ownedRoute)return true;
-      const owner=ownedRoute;
-      try{
-        const response=await fetch(micURL,{method:'POST',credentials:'omit',keepalive:true,
-          headers:{'Content-Type':'application/json','X-Lum-Mix-Token':owner.token},
-          body:JSON.stringify({action:'release',ownerToken:owner.ownerToken})});
-        if(response.ok && ownedRoute===owner)ownedRoute=null;
-        return response.ok;
-      }catch{return false;}
-    })().finally(()=>{releaseTask=null;});
-    return releaseTask;
-  };
-  window.addEventListener('pagehide',window.releaseLummixAudio);
+  micSave.addEventListener('click',event=>{
+    if(event.isTrusted)changeInput('choose',draftMicId??micSnapshot?.savedId);
+  });
+  micButton.addEventListener('click',event=>{
+    if(event.isTrusted)changeInput(micSnapshot?.autoMix?.status==='paused'?'resume':'pause');
+  });
   function showCable(info){
-    const ready=info.ready===true, capture=micSnapshot?.captureName||info.endpoints?.capture;
+    const ready=info.ready===true;
+    const capture=info.captureName||info.endpoints?.capture||micSnapshot?.captureName;
     const knownName=typeof capture==='string' && capture.trim().length>0;
     const [title,note]=ready
       ? ['VB-CABLE is ready',knownName?'':'Windows verified the driver. Check again to read the microphone’s exact name.']
@@ -345,14 +374,41 @@
     el('mic-status-title').textContent=title;
     el('cable-status').textContent=note || (ready?info.message||'':'');
     el('cable-status').hidden=!note;
+    const defaults=ready && info.endpoints?.windowsDefaults;
+    const playback=defaults?.playback===true, recording=defaults?.recording===true;
+    const soundNote=el('windows-sound-note');
+    if(playback||recording){
+      let devices='speakers and microphone';
+      if(!recording)devices='speakers or headphones';
+      else if(!playback)devices='microphone';
+      soundNote.textContent='Windows is using VB-CABLE as a default. For everyday apps and calls, choose your usual '+devices+' in Windows Sound.';
+    }else soundNote.textContent='';
+    soundNote.hidden=!(playback||recording);
+    el('restore-audio').hidden=info.deviceRestore?.available!==true;
     el('mic-route').hidden=!(ready && knownName);
     el('mic-endpoint').textContent=ready && knownName?capture:'';
     el('cable-panel').dataset.ready=String(ready);
-    if(!micSnapshot?.routeActive)el('headset-summary').textContent=ready?'Start mic + Spotify':title;
+    if(!micSnapshot?.autoMix && !micSnapshot?.routeActive)el('headset-summary').textContent=ready?'Virtual microphone ready':title;
     const button=el('redetect');
     button.dataset.intent=retryable.has(info.state)?'retry':'check';
     button.textContent=info.state==='missing'?'Install VB-CABLE':button.dataset.intent==='retry'?'Retry setup':'Check again';
   }
+  el('restore-audio').onclick=async()=>{
+    const button=el('restore-audio'),status=el('restore-audio-status');
+    busy(button,true);status.hidden=false;status.textContent='Restoring your Windows sound devices…';
+    try{
+      const fresh=await query(setupHost+'/setup-status');
+      if(!fresh.token)throw Error();
+      const result=await query(setupHost+'/restore-audio-devices',{method:'POST',
+        headers:{'Content-Type':'application/json','X-Lum-Setup-Token':fresh.token},body:'{}'});
+      showCable(result);
+      const restore=result.deviceRestore;
+      if(restore?.verified && restore.displaced===0 && restore.restored>0)status.textContent='Your Windows sound devices are restored.';
+      else if(restore?.verified && restore.displaced===0)status.textContent='Windows is already using your everyday devices.';
+      else status.textContent='Check your connected devices in Windows Sound. Some defaults could not be restored.';
+    }catch{status.textContent='Windows could not confirm the change. Open Windows Sound to choose your devices.';}
+    finally{busy(button,false);}
+  };
   async function setUpCable(version,intent){
     try{
       let info=await query(setupHost+'/setup-status');
@@ -361,7 +417,7 @@
       let attempted=false;
       const deadline=Date.now()+300000;
       while(Date.now()<deadline){
-        if(!attempted && ['setup','retry'].includes(intent) && retryable.has(info.state)){
+        if(setupBridge && !attempted && ['setup','retry'].includes(intent) && retryable.has(info.state)){
           if(!info.token)throw Error('Missing local permission');
           attempted=true;
           info=await query(setupHost+'/setup-cable',{method:'POST',headers:{'Content-Type':'application/json','X-Lum-Setup-Token':info.token},body:'{}'});
@@ -414,33 +470,18 @@
       el('device-evidence').hidden=true;
     }
   }
-  async function detect(intent,setupSpotify=false){
+  async function detect(intent){
     const gate=(actions||await loadActions)?.setup;
     if(!micPanelOpen())return;
     const version=gate?.read();
     if(!version)return;
     busy(el('redetect'),true);
     micNotice='';
-    const start=['setup','retry'].includes(intent),stop=intent==='stop';
-    if(start||stop){quickBusy=true;quickState(quickLive,true);paintInput();}
+    const start=setupBridge && ['setup','retry'].includes(intent);
+    if(start){quickBusy=true;quickState(quickLive,true);paintInput();}
     const scan=scanDevices(version);
     try{
-      if(stop) {
-        await readInput();
-        if(currentScan(version) && micSnapshot?.routeActive){routeTask=changeInput({action:'stop'});await routeTask;}
-        if(currentScan(version))await setUpCable(version,'check');
-      } else {
-        const [cable]=await Promise.all([setUpCable(version,intent),readInput()]);
-        if(start && setupSpotify && currentScan(version) && (cable?.ready || cable?.state==='restart-needed')){
-          setupBridge?.postMessage('spotify-setup');
-        }
-        if(start && cable?.ready && currentScan(version)){
-          await readInput();
-          if(currentScan(version) && micSnapshot?.selectedId && !micSnapshot.routeActive){
-            routeTask=changeInput({action:'setup',id:micSnapshot.selectedId});await routeTask;
-          }
-        }
-      }
+      await Promise.all([setUpCable(version,intent),readInput()]);
       await scan;
     }
     finally{
@@ -452,24 +493,24 @@
   }
   function closeMicPanel(){
     if(micPanelOpen())return;
-    clearInterval(micPoll);actions?.mic.cancelRead();
+    endCheck();
+    el('restore-audio-status').hidden=true;
+    if(!settingsDialog.open)draftMicId=null;
+    if(!setupBridge){clearInterval(micPoll);actions?.mic.cancelRead();}
     actions?.setup.cancelRead();quickBusy=false;quickState(!!micSnapshot?.routeActive);busy(el('redetect'),false);
   }
-  el('mic-connect-dialog').addEventListener('close',closeMicPanel);
-  el('settings-dialog').addEventListener('close',closeMicPanel);
-  const mixPanels=el('mix-progress-panels');
-  const diagnostics=[el('cable-panel'),el('headset-panel'),mixPanels.querySelector('.sheet-credit')];
+  settingsDialog.addEventListener('close',closeMicPanel);
+  const deviceDetails=el('settings-device-details');
+  let openDeviceIntent='inspect';
   function pollMic(){
     clearInterval(micPoll);micPoll=setInterval(()=>{if(!document.hidden && !actions?.setup.reading())readInput();},5000);
   }
-  function openSetup(intent,setupSpotify){
-    mixPanels.append(el('mic-input-panel'),...diagnostics);
-    el('mic-connect-dialog').showModal();
-    micSnapshot=null;micNotice='';paintInput();el('mic-live-status').textContent='Checking the audio route…';
-    showCable({state:'checking'});detect(intent,setupSpotify);
-    pollMic();
-  }
-  el('set-up-lummix').onclick=event=>openSetup(quickLive?'stop':'setup',event.isTrusted);
+  el('set-up-lummix').onclick=event=>{
+    const phase=micSnapshot?.autoMix?.status;
+    const intent=event.isTrusted && setupBridge && !quickLive && (!phase || phase==='choose_mic')?'setup':'inspect';
+    if(deviceDetails.open)detect(intent);
+    else {openDeviceIntent=intent;deviceDetails.open=true;}
+  };
   async function readSetupContinuation(){
     if(!setupBridge)return;
     const until=Date.now()+75000;
@@ -479,9 +520,8 @@
         const info=await query(setupHost+'/setup-resume');
         failures=0;
         if(info.state==='ready'){
-          resumeReady=true;quickState(quickLive,quickBusy);
-          if(!quickLive)el('headset-summary').textContent=info.captureName||'Virtual microphone ready';
-        }else if(info.state==='attention' && !quickLive){
+          if(!quickLive && !micSnapshot?.autoMix)el('headset-summary').textContent=info.captureName||'Virtual microphone ready';
+        }else if(info.state==='attention' && !quickLive && !micSnapshot?.autoMix){
           el('headset-summary').textContent='Check the virtual microphone';
         }
         if(info.state!=='checking')return;
@@ -490,77 +530,51 @@
     }
   }
   readSetupContinuation();
-  function presentMicSettings(){
-    el('settings-mic-controls').append(el('mic-input-panel'));
-    el('settings-device-panels').append(...diagnostics);
-    micNotice='';readInput();pollMic();
-    if(el('settings-device-details').open)detect('inspect');
+  if(setupBridge){
+    readInput();
+    pollMic();
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)readInput();});
   }
-  el('settings').addEventListener('click',presentMicSettings);
-  if(el('settings-dialog').open)presentMicSettings();
-  el('settings-device-details').addEventListener('toggle',()=>{
-    if(el('settings-device-details').open && el('settings-dialog').open)detect('inspect');
+  function presentMicSettings(){
+    micNotice='';readInput();pollMic();
+    checkMessage='';readCheck();
+    if(deviceDetails.open)detect('inspect');
+  }
+  settingsDialog.addEventListener('lummix-settings-category',({detail})=>{
+    if(detail.category==='audio')presentMicSettings();
+    else if(detail.previous==='audio' && !detail.opening)closeMicPanel();
   });
-  el('redetect').onclick=event=>detect(el('redetect').dataset.intent,event.isTrusted);
+  if(audioSettingsOpen())presentMicSettings();
+  deviceDetails.addEventListener('toggle',()=>{
+    const intent=openDeviceIntent;
+    openDeviceIntent='inspect';
+    if(deviceDetails.open && audioSettingsOpen())detect(intent);
+  });
+  el('redetect').onclick=event=>detect(event.isTrusted?el('redetect').dataset.intent:'inspect',event.isTrusted);
   function publishWristMedia(){
     el('native-wrist').contentWindow?.postMessage({type:'lum-spotify-media',media:window.LumSpotifyMedia||{state:'unavailable'}},setupHost);
   }
+  function publishMedia(media){
+    const old=window.LumSpotifyMedia;
+    if(old && Object.keys(media).length === Object.keys(old).length && Object.keys(media).every(key=>media[key]===old[key]))return;
+    window.LumSpotifyMedia=media;
+    document.dispatchEvent(new CustomEvent('lum-spotify-media',{detail:media}));
+    publishWristMedia();
+  }
+  function syncWebMedia(media){
+    publishMedia(media);
+    window.LumGlobalPulse?.bind(media);
+  }
+  document.addEventListener('lum-spotify-web-media',({detail})=>syncWebMedia(detail));
+  syncWebMedia(window.LumSpotifySource.webMedia);
   el('native-wrist').addEventListener('load',publishWristMedia);
   window.addEventListener('message',event=>{
     if(event.origin!==setupHost || event.source!==el('native-wrist').contentWindow)return;
     if(event.data?.type==='lum-wrist-ready')publishWristMedia();
-    if(event.data?.type==='lum-wrist-spotify-action' && currentPlayer?.state==='ready' && state.linked){
-      if(event.data.action==='toggle')el('personal-transport').click();
-      if(event.data.action==='previous')el('media-previous').click();
-      if(event.data.action==='next')el('media-next').click();
+    if(event.data?.type==='lum-wrist-spotify-action' && state.linked){
+      window.LumSpotifySource.transport(event.data.action);
     }
   });
-
-  // Hold one read-only notification request. A quiet session costs no artwork reads.
-  let mediaWatch=null, nextWatch=0;
-  function stopWatching(){
-    clearTimeout(nextWatch);
-    clearTimeout(artworkRetry);artworkRetry=0;
-    mediaWatch?.abort();
-    mediaWatch=null;
-  }
-  function startWatching(){
-    stopWatching();
-    if(document.hidden)return;
-    const controller=new AbortController();
-    mediaWatch=controller;
-    let revision=null, lastRefresh=0;
-    async function check(){
-      let delay=0;
-      try{
-        if(currentPlayer?.state==='detected' || currentPlayer?.transportSource==='spotify_window'){
-          if(await scanPlayer(true))lastRefresh=Date.now();
-          revision=null;
-          if(!controller.signal.aborted)nextWatch=setTimeout(check,3000);
-          return;
-        }
-        const url=spotifyOrigin+'/spotify/changes'+(revision?'?since='+encodeURIComponent(revision):'');
-        const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(28500)]);
-        const change=await query(url,{signal});
-        if(controller.signal.aborted)return;
-        if(!change.events || change.revision!==revision || Date.now()-lastRefresh>60000){
-          if(await scanPlayer(true)){revision=change.revision;lastRefresh=Date.now();}
-          else delay=650;
-        }
-        if(!change.events){revision=null;delay=5000;}
-      }catch{
-        if(controller.signal.aborted)return;
-        await scanPlayer(true);
-        revision=null;delay=5000;
-      }
-      if(!controller.signal.aborted)nextWatch=setTimeout(check,delay);
-    }
-    check();
-  }
-  document.addEventListener('visibilitychange',startWatching);
-  window.addEventListener('pagehide',stopWatching);
-  window.addEventListener('pageshow',event=>{if(event.persisted)startWatching();});
-  startWatching();
-  document.addEventListener('lum-view',()=>render());
+  document.addEventListener('lum-view',render);
   render();
 })();

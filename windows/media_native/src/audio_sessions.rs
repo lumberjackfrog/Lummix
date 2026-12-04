@@ -1,6 +1,7 @@
 use super::processes::{matches_creation, process_tree};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use windows::{
     core::{Error, Interface, Result, HRESULT},
     Win32::{
@@ -185,6 +186,41 @@ pub(super) fn peak(processes: &[(u32, f64)]) -> Result<Value> {
             }
         }
         Ok(json!(peak))
+    }
+}
+
+/// On-demand meter for the one active renderer in the native owner's verified WebView2 tree.
+/// No microphone, waveform capture, output devices or background polling are needed.
+#[derive(Default)]
+pub struct WebRenderMeter {
+    root: Option<(u32, u64)>,
+    renderer: Option<(u32, f64)>,
+    refreshed: Option<Instant>,
+    sampled: Option<Instant>,
+    level: Option<f64>,
+}
+
+impl WebRenderMeter {
+    pub fn sample(&mut self, pid: u32, created: u64) -> Option<f64> {
+        let now = Instant::now();
+        if self.root != Some((pid, created)) {
+            *self = Self { root: Some((pid, created)), ..Self::default() };
+        }
+        if self.sampled.is_some_and(|last| now.duration_since(last) < Duration::from_millis(90)) {
+            return self.level;
+        }
+        self.sampled = Some(now);
+        self.level = None;
+        let _apartment = super::Apartment::enter().ok()?;
+        let born = super::processes::unix_seconds(created);
+        if !matches_creation(pid, born) { return None; }
+        if self.refreshed.is_none_or(|last| now.duration_since(last) >= Duration::from_secs(2)) {
+            self.refreshed = Some(now);
+            self.renderer = process_tree(pid).ok().flatten().and_then(|tree|
+                super::source::capture_renderer(&tree, pid, born).ok().flatten());
+        }
+        self.level = peak(&[self.renderer?]).ok()?.as_f64();
+        self.level
     }
 }
 

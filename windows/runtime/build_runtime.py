@@ -27,7 +27,7 @@ LOADER_HASH = "37996d81f0f3a13e93549f74f722fce25d70b00e93e4a470c34b75d7231bfd1d"
 PORTAUDIO_HASH = "ec080194f01e4095c7fb43dbd7ed05af922c5b34295056a9ff56782741d65481"
 
 RESOURCE_NAMES = (
-    "wrist-tile.html", "wrist-fixture.js", "cable_setup_install.ps1", "cable_setup_status.ps1", "cable_setup_unpack.ps1",
+    "wrist-tile.html", "wrist-fixture.js",
     "xsoverlay-icon.png", "xsoverlay-live.js", "xsoverlay-panel.html",
 )
 

@@ -113,22 +113,51 @@ impl Packetizer {
 
 pub struct Shared {
     pub controls: Mutex<Controls>,
+    music_capture: AtomicBool,
     pub bus: Bus,
     pub rms: AtomicU32,
     pub reduction: AtomicU32,
     pub music: AtomicBool,
     pub xruns: AtomicU64,
+    // Allocated only for a user-initiated private check. No samples leave the callback.
+    pub test_peaks: Option<[AtomicU32; 3]>,
 }
 impl Shared {
     pub(crate) fn new(c: Controls) -> Self {
         Self {
             controls: Mutex::new(c),
+            music_capture: AtomicBool::new(true),
             bus: Bus::new(),
             rms: 0.into(),
             reduction: 0.into(),
             music: false.into(),
             xruns: 0.into(),
+            test_peaks: None,
         }
+    }
+
+    pub(crate) fn music_capture(&self) -> bool {
+        self.music_capture.load(Ordering::Acquire)
+    }
+
+    // The route owner serializes player changes. Retire queued and partly
+    // rendered packets before allowing a newly selected desktop capture.
+    pub(crate) fn set_music_capture(&self, enabled: bool) -> bool {
+        if self.music_capture() == enabled {
+            return false;
+        }
+        if !enabled {
+            self.music_capture.store(false, Ordering::Release);
+        }
+        self.bus.reset();
+        self.music.store(false, Ordering::Relaxed);
+        if let Some(peaks) = &self.test_peaks {
+            for peak in peaks { peak.store(0, Ordering::Relaxed); }
+        }
+        if enabled {
+            self.music_capture.store(true, Ordering::Release);
+        }
+        true
     }
 }
 #[derive(Default)]
@@ -315,7 +344,9 @@ impl Stage {
         }
         let c = self.controls;
         let mic_muted = c.flags & 5 != 0;
-        let music_muted = c.flags & 6 != 0;
+        let music_capture = shared.music_capture();
+        let music = music.filter(|_| music_capture);
+        let music_muted = !music_capture || c.flags & 6 != 0;
         let n = out.len();
         let (mr, mg) = self.mic.gain(c.mic, mic_muted, n);
         let (pr, pg) = self.music.gain(c.music, music_muted, n);
@@ -368,6 +399,15 @@ impl Stage {
                 )
             };
         }
+        if let Some(peaks) = &shared.test_peaks {
+            let peak = |samples: &[Stereo]| samples.iter().flatten().copied()
+                .fold(0.0_f32, |level, sample| level.max(sample.abs()));
+            let voice = input.unwrap_or_default().iter().copied()
+                .fold(0.0_f32, |level, sample| level.max(sample.abs()));
+            for (meter, level) in peaks.iter().zip([voice, peak(music.unwrap_or_default()), peak(out)]) {
+                meter.fetch_max(level.min(1.).to_bits(), Ordering::Relaxed);
+            }
+        }
         self.duck = duck;
     }
 }
@@ -377,6 +417,49 @@ pub type Engine = Arc<Shared>;
 #[cfg(test)]
 mod duplex_tests {
     use super::*;
+
+    #[test]
+    fn disabling_web_send_keeps_the_same_microphone_and_gates_buffered_music() {
+        let controls = Controls { mic: 1.5, music: 0.5, depth: 12., flags: 0 };
+        let mut shared = Shared::new(controls);
+        shared.test_peaks = Some(Default::default());
+        let mut stage = DuplexStage::new(controls);
+        let mut original = Packetizer::new(shared.bus.epoch.load(Ordering::Acquire));
+        let samples = [[8192, 8192]; BLOCK]; // 0.25 music
+        let mic = [0.125; BLOCK]; // 0.1875 after the saved mic gain
+        let mut out = [[0.; 2]; BLOCK];
+        original.push(&shared.bus, Some(&samples), BLOCK, 0);
+        stage.render(&shared, &mut out[..64], Some(&mic[..64]), false);
+        assert_eq!(out[63], [0.3125; 2]);
+
+        assert!(shared.set_music_capture(false));
+        let personal_epoch = shared.bus.epoch.load(Ordering::Acquire);
+        assert!(!shared.set_music_capture(false)); // Refreshing the selection keeps the stream.
+        assert_eq!(shared.bus.epoch.load(Ordering::Acquire), personal_epoch);
+        original.push(&shared.bus, Some(&samples), BLOCK, 0); // retiring capture thread
+        let mut late = Packetizer::new(personal_epoch);
+        late.push(&shared.bus, Some(&samples), BLOCK, 0);
+        shared.controls.lock().unwrap().music = 1.25;
+        stage.render(&shared, &mut out, Some(&mic), false);
+        assert!(out.iter().all(|frame| *frame == [0.1875; 2]));
+        let peaks = shared.test_peaks.as_ref().unwrap();
+        assert_eq!(f32::from_bits(peaks[1].load(Ordering::Relaxed)), 0.);
+        assert_eq!(f32::from_bits(peaks[2].load(Ordering::Relaxed)), 0.1875);
+        assert!(!shared.music.load(Ordering::Relaxed));
+
+        late.push(&shared.bus, Some(&samples), BLOCK, 0);
+        assert!(shared.set_music_capture(true));
+        stage.render(&shared, &mut out, Some(&mic), false);
+        assert!(out.iter().all(|frame| *frame == [0.1875; 2]));
+        let mut current = Packetizer::new(shared.bus.epoch.load(Ordering::Acquire));
+        for _ in 0..3 {
+            current.push(&shared.bus, Some(&samples), BLOCK, 0);
+            stage.render(&shared, &mut out, Some(&mic), false);
+        }
+        assert_eq!(out[BLOCK - 1], [0.5; 2]); // same microphone and outgoing Web fader
+        let saved = *shared.controls.lock().unwrap();
+        assert_eq!((saved.mic, saved.music, saved.flags), (1.5, 1.25, 0));
+    }
 
     #[test]
     fn fractional_callbacks_preserve_packet_order_and_drop_retired_audio() {

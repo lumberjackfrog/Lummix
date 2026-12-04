@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>XSOverlay media bridge</title>
+<script>
+(() => {
+  'use strict';
+  const capabilities = {previous:'canPrevious', toggle:'canToggle', next:'canNext'};
+  let port, proof, token, media = null, appearance = null;
+  let revision = -1, colorRevision = -1, transportRevision = -1;
+  let volumeRevision = -1, playerVolume = null, playerVolumeStep = 1, reportedVolume = null;
+  let writingVolume = false, requestedVolume = null;
+  let controller, timer, closed = false, sending = false, lastPaint = '';
+  let image = '', fallback = null;
+  const color = value => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value);
+  function fallbackPalette(cover) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 24;
+    const ctx = canvas.getContext('2d', {willReadFrequently:true});
+    ctx.drawImage(cover, 0, 0, 24, 24);
+    const bytes = ctx.getImageData(0, 0, 24, 24).data, sums = [0, 0, 0], bins = new Map();
+    for (let i = 0; i < bytes.length; i += 4) {
+      const r = bytes[i], g = bytes[i+1], b = bytes[i+2];
+      sums[0] += r; sums[1] += g; sums[2] += b;
+      const key = (r>>5)*64 + (g>>5)*8 + (b>>5), bin = bins.get(key) || [0,0,0,0];
+      bin[0]++; bin[1] += r; bin[2] += g; bin[3] += b; bins.set(key,bin);
+    }
+    let best = [0,0,0], score = -1;
+    for (const [n,r,g,b] of bins.values()) {
+      const rgb = [r/n,g/n,b/n], hi = Math.max(...rgb);
+      const weight = Math.sqrt(n)*(12+hi-Math.min(...rgb))*(.22+Math.min(1,hi/150));
+      if (weight > score) {score=weight;best=rgb;}
+    }
+    const hex = rgb => '#' + rgb.map(v => Math.round(v).toString(16).padStart(2,'0')).join('');
+    return {surface:hex(sums.map(v=>v/(24*24)*.46)), accent:hex(best), text:'#ffffff'};
+  }
+  function report() {
+    if (!port || !token) return;
+    if (reportedVolume !== volumeRevision) {
+      reportedVolume = volumeRevision;
+      port.postMessage({type:'volume', value:playerVolume, step:playerVolumeStep, revision:volumeRevision});
+    }
+    const palette = appearance || fallback;
+    const stamp = [revision,colorRevision,palette?.surface,palette?.accent].join('/');
+    if (stamp === lastPaint) { port.postMessage({type:'alive'}); return; }
+    lastPaint = stamp;
+    port.postMessage({type:'media', media, palette, transportRevision});
+  }
+  function display(value) {
+    const label = key => typeof value?.[key] === 'string' ? value[key].slice(0,512) : '';
+    const art = value?.artwork;
+    const cover = typeof art === 'string' && art.length <= 6000000 &&
+      /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(art) ? art : '';
+    media = value?.state === 'ready' && label('title') ? {
+      title:label('title'), artist:label('artist'), album:label('album'), playing:value.playing===true,
+      artwork:cover, canPrevious:value.canPrevious===true, canToggle:value.canToggle===true, canNext:value.canNext===true
+    } : null;
+    if (image !== cover) {
+      image = cover; fallback = null;
+      if (cover && !appearance) {
+        const sample = new Image();
+        sample.onload = () => {if (image === cover) {try {fallback = fallbackPalette(sample);} catch {} report();}};
+        sample.src = cover;
+      }
+    }
+  }
+  async function refresh(wait = false) {
+    if (controller || closed || !port || document.hidden) return;
+    clearTimeout(timer);
+    controller = new AbortController();
+    const limit = setTimeout(()=>controller?.abort(),3600);
+    const options = {credentials:'omit', cache:'no-store', signal:controller.signal, headers:{'X-Lummix-Panel':'1'}};
+    let delay = 0, nextWait = true;
+    const started = performance.now();
+    try {
+      if (!token) {
+        const response = await fetch('/controls?web-transport=1',{...options,headers:{...options.headers,'X-Lummix-Wrist-Proof':proof}});
+        if (!response.ok) throw Error();
+        const grant = await response.json();
+        if (grant.installedWrist !== true || typeof grant.token !== 'string' || !grant.token) throw Error();
+        token = grant.token;
+      }
+      const response = await fetch('/web-media?since='+revision+'&palette='+colorRevision+'&volume='+volumeRevision+(wait?'&wait=1':''),options);
+      if (response.status === 429) {delay=400;nextWait=false;report();return;}
+      if (response.status === 204) {if (wait && performance.now()-started<100) delay=300;report();return;}
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      if (!Number.isSafeInteger(data.revision) || !Number.isSafeInteger(data.colorRevision)) throw Error();
+      revision = data.revision; colorRevision = data.colorRevision;
+      transportRevision = data.transportRevision ?? revision;
+      volumeRevision = Number.isSafeInteger(data.volumeRevision) ? data.volumeRevision : -1;
+      playerVolume = Number.isInteger(data.playerVolume) && data.playerVolume>=0 && data.playerVolume<=100 ? data.playerVolume : null;
+      playerVolumeStep = Number.isInteger(data.playerVolumeStep) && data.playerVolumeStep>=1 && data.playerVolumeStep<=100 ? data.playerVolumeStep : 1;
+      const colors = data.appearance;
+      appearance = colors && ['surface','text','accent'].every(key=>color(colors[key])) ?
+        {surface:colors.surface, accent:colors.accent, text:colors.text} : null;
+      if ('media' in data) display(data.media);
+      report();
+    } catch {
+      if (!closed && !document.hidden) {
+        revision = colorRevision = transportRevision = volumeRevision = -1; playerVolume = null; playerVolumeStep = 1; appearance = null; display(null);
+        report(); token=''; lastPaint=''; delay=2500;
+      }
+    } finally {
+      clearTimeout(limit); controller=null;
+      if (!closed && !document.hidden) timer=setTimeout(()=>refresh(nextWait),delay);
+    }
+  }
+  async function control(message) {
+    const action = message?.action;
+    if (message?.type!=='control' || !Object.hasOwn(capabilities,action) || media?.[capabilities[action]]!==true ||
+        message.revision!==transportRevision || sending || !token) return;
+    sending=true;
+    try {
+      const response=await fetch('/controls',{method:'POST',headers:{'Content-Type':'application/json',
+        'X-Lummix-Panel':'1','X-Lummix-Web-Transport':token},credentials:'omit',cache:'no-store',
+        signal:AbortSignal.timeout(3000),body:JSON.stringify({webTransport:action,revision:transportRevision})});
+      if (response.status===403) token='';
+    } catch {} finally {sending=false;}
+  }
+  async function changeVolume(message) {
+    if (!token || playerVolume===null || message.revision!==volumeRevision ||
+        !Number.isInteger(message.value) || message.value<0 || message.value>100) return;
+    requestedVolume={value:message.value, revision:message.revision};
+    if (writingVolume) return;
+    writingVolume=true;
+    try {
+      while (requestedVolume && token) {
+        const request=requestedVolume;
+        requestedVolume=null;
+        if (request.revision!==volumeRevision || playerVolume===null) continue;
+        const response=await fetch('/controls',{method:'POST',credentials:'omit',cache:'no-store',
+          headers:{'Content-Type':'application/json','X-Lummix-Panel':'1','X-Lummix-Web-Transport':token},
+          signal:AbortSignal.timeout(3000),body:JSON.stringify({playerVolume:request.value,volumeRevision:request.revision})});
+        if (response.status===403) token='';
+        if (!response.ok) port.postMessage({type:'volume-error',value:request.value});
+      }
+    } catch {port.postMessage({type:'volume-error',value:message.value});}
+    finally {writingVolume=false;}
+  }
+  window.addEventListener('message', event => {
+    if (port || parent===window || event.source!==parent || event.data?.type!=='lummix-wrist-connect' ||
+        !/^[A-Za-z0-9_-]{43}$/.test(event.data.proof || '') || event.ports.length!==1) return;
+    port=event.ports[0];proof=event.data.proof;
+    port.onmessage=({data})=>data?.type==='set-volume'?changeVolume(data):control(data);
+    refresh();
+  });
+  window.addEventListener('pagehide',()=>{closed=true;clearTimeout(timer);controller?.abort();port?.close();},{once:true});
+  document.addEventListener('visibilitychange',()=>{
+    if (document.hidden) {clearTimeout(timer);controller?.abort();} else refresh();
+  });
+})();
+</script></html>

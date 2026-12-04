@@ -1,14 +1,15 @@
 # Third-party software and media
 
-Lummix is an independent Windows audio application. Product names below identify compatible software. Each component retains its own copyright, trademark and license. Keep the `licenses/` directory, the license beside the visualizer script, and the VB-Audio attribution in the Quick Start with the Windows application. The production build uses the [locked Rust manifests](windows/BUILD.md).
+Lummix is an independent Windows audio application. Product names below identify compatible software. Each component retains its own copyright, trademark and license. Keep the `licenses/` directory and the VB-Audio attribution in the Quick Start with the Windows application. The Windows build uses locked Rust manifests. [Windows build guide](windows/BUILD.md)
 
 ## What comes from the user's PC
 
 | Product | How Lummix uses it |
 | --- | --- |
-| Spotify | The user installs Spotify separately. Lummix reads the Windows media session and its thumbnail, uses supported Windows transport and accessibility interfaces, and uses Windows process-loopback audio when the user starts the mix. It does not require a Spotify Web API key. The application installer contains no Spotify client, catalog, track or album cover. |
+| Spotify Web Player | The WebView preview loads Spotify’s official website in an isolated WebView2 profile. Spotify supplies sign-in, the library, playback and artwork. Lummix displays the current track and thumbnail, can apply the album palette to the library, and routes supported playback commands back to that session. If the user enables music sharing, Lummix captures the embedded player through Windows process loopback. Spotify’s catalog and media stay outside the installer. [Spotify Web Player](https://open.spotify.com/) |
 | VRChat | The user selects the Windows recording endpoint as the microphone in their installed VRChat client. VRChat software, worlds, player data and SDK assets are separate. |
 | XSOverlay by Xiexe | The optional desktop wrist preview reads assets from the user's own XSOverlay installation. When the user installs the add-on, Lummix registers its own local panel and icon and adds a marked block to the installed wrist page. Its add-on and local bridge provide the controls. The upstream wrist page, fonts, icons, textures and XSOverlay application belong with XSOverlay and stay outside the Lummix distribution. |
+| OVR Toolkit by Curtis English | Lummix ships its own .NET Framework wristwatch module. The build references the vendor's Modules SDK. OVR Toolkit supplies the SDK assembly and wristwatch UI at runtime. [OVR Toolkit module documentation](https://wiki.ovrtoolkit.co.uk/#/CustomModules) |
 | Microsoft Edge WebView2 Runtime | The desktop window uses the system's Evergreen Runtime. The Windows bundle includes the SDK's x64 WebView2Loader and corresponding SDK license and notice. |
 
 Music and artwork remain the rights holders' content. An installed player or working Windows audio route does not grant a music rebroadcast or public-performance license. Spotify grants personal, non-commercial access and restricts redistribution. Use descriptive product names and independent Lummix artwork in repository images and marketing. [Spotify terms](https://www.spotify.com/legal/end-user-agreement/), [Spotify brand guidelines](https://developer.spotify.com/documentation/design), [XSOverlay official listing](https://store.steampowered.com/app/1173510/XSOverlay/), [VRChat terms](https://hello.vrchat.com/legal), [WebView2 deployment](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution).
@@ -25,7 +26,6 @@ The distribution permission covers the unmodified basic package included with an
 
 | Component | License and notices to retain |
 | --- | --- |
-| simplex-noise.js 4.0.3, Jonas Wagner and credited contributors | MIT. Retain the header of the bundled browser script and its [license](studio/visualizer-simplex-noise-LICENSE.txt). [Upstream](https://github.com/jwagner/simplex-noise.js) |
 | CPython 3.12 (build and test) | The build uses CPython's Windows Installer tooling and the test suite uses the Python interpreter. [Python license](https://docs.python.org/3.12/license.html) |
 | Rust runtime and crates | The Windows bundle includes the Rust Project Contributors' MIT notice in `licenses/Rust.txt`. The build collects each native dependency's upstream license files under `licenses/Rust crates/` using the locked Cargo manifests. [Rust license](https://github.com/rust-lang/rust/blob/master/LICENSE-MIT) |
 | NumPy (test environment) | Audio verification uses NumPy to generate signals and compare samples. Its Windows test wheel includes the upstream NumPy and OpenBLAS notices. The installer routes buffers through the native mixer. [NumPy](https://github.com/numpy/numpy) |

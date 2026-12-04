@@ -4,7 +4,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -51,7 +51,7 @@ impl Service {
         match self {
             Self::Studio => "studio",
             Self::Wrist => "wrist",
-            Self::Media => "spotify",
+            Self::Media => "media",
         }
     }
 
@@ -110,18 +110,17 @@ fn compatible_media(health: &Value, modern: bool) -> bool {
     };
     let supports = |required| supplied.iter().any(|entry| entry == required);
     [
-        "spotify-session-peak-v1",
+        "spotify-web-player-v1",
         "mic-route-v1",
         "mixer-duck-v1",
         "studio-preferences-v1",
         "mix-setup-alias-v1",
         "cable-restart-v1",
-        "spotify-detection-v2",
-        "spotify-window-artwork-v1",
+        "automatic-mix-v1",
     ]
     .into_iter()
     .all(supports)
-        && (!modern || supports("spotify-process-mix-v1"))
+        && (!modern || supports("spotify-web-process-mix-v1"))
 }
 
 struct Instance {
@@ -169,6 +168,7 @@ impl Drop for Instance {
 
 pub(crate) struct Runtime {
     children: Vec<Child>,
+    media_child: Option<usize>,
     studio: Option<Listener>,
     address: Ipv4Addr,
     instance: Instance,
@@ -201,6 +201,10 @@ impl Drop for Runtime {
 }
 
 impl Runtime {
+    pub(crate) fn take_media_input(&mut self) -> Option<ChildStdin> {
+        self.children.get_mut(self.media_child?)?.stdin.take()
+    }
+
     fn ensure_studio(&mut self, root: PathBuf, http: &LoopbackClient) -> Result<(), u32> {
         let service = Service::Studio;
         let port = service.port();
@@ -240,8 +244,12 @@ impl Runtime {
         if !helper.is_file() {
             return Err(MISSING_EXECUTABLE + service as u32);
         }
-        let child = Command::new(helper)
-            .args([service.name(), "--parent-stdin"])
+        let mut command = Command::new(helper);
+        command.args([service.name(), "--parent-stdin"]);
+        if matches!(service, Service::Media) {
+            command.arg("--desktop-mix");
+        }
+        let child = command
             .env(
                 "LUMMIX_QA_LOOPBACK",
                 if self.address == Ipv4Addr::LOCALHOST {
@@ -256,6 +264,7 @@ impl Runtime {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|_| SERVICE_FAILED + service as u32)?;
+        if matches!(service, Service::Media) { self.media_child = Some(self.children.len()); }
         self.children.push(child);
         let child = self.children.last_mut().unwrap();
         let deadline = Instant::now() + Duration::from_secs(22);
@@ -289,6 +298,7 @@ pub(crate) fn prepare_on(
     };
     let mut runtime = Runtime {
         children: Vec::new(),
+        media_child: None,
         studio: None,
         address: Ipv4Addr::new(127, 0, 0, if qa { 2 } else { 1 }),
         instance: Instance::acquire(name).map_err(|_| WINDOWS_ERROR)?,
@@ -429,9 +439,9 @@ mod tests {
                 "service": "lummix-media",
                 "protocol": 2,
                 "capabilities": [
-                    "spotify-session-peak-v1", "mic-route-v1", "mixer-duck-v1",
+                    "spotify-web-player-v1", "mic-route-v1", "mixer-duck-v1",
                     "studio-preferences-v1", "mix-setup-alias-v1", "cable-restart-v1",
-                    "spotify-detection-v2", "spotify-window-artwork-v1",
+                    "automatic-mix-v1",
                 ],
             });
             let cors = Header::from_bytes("Access-Control-Allow-Origin", "http://127.0.0.1:41835")
@@ -456,7 +466,7 @@ mod tests {
             health["capabilities"]
                 .as_array_mut()
                 .unwrap()
-                .push(json!("spotify-process-mix-v1"));
+                .push(json!("spotify-web-process-mix-v1"));
             let request = server
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap()

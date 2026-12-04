@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::{desktop, diagnostics, profile, release_feed};
+use crate::{desktop, diagnostics, release_feed};
 use release_feed::Failure;
 
 #[derive(Clone, Copy)]
@@ -26,11 +26,6 @@ struct UpdateState {
     release: Option<Value>,
 }
 
-struct SpotifyState {
-    phase: String,
-    active: bool,
-}
-
 pub(crate) struct Jobs {
     profile: PathBuf,
     updates: PathBuf,
@@ -38,14 +33,12 @@ pub(crate) struct Jobs {
     cancelled: AtomicBool,
     window: AtomicUsize,
     update: Mutex<UpdateState>,
-    spotify: Mutex<SpotifyState>,
 }
 
 impl Jobs {
     pub(crate) fn new(profile: &Path, version: &'static str) -> Arc<Self> {
         let updates = profile.join("Updates");
-        let _ = lummix_media::api::spotify_setup_cleanup(profile);
-        if release_feed::cleanup(&updates).is_err() {
+        if !cfg!(feature = "microsoft-store") && release_feed::cleanup(&updates).is_err() {
             diagnostics::record(profile, version, "update_storage");
         }
         Arc::new(Self {
@@ -60,10 +53,6 @@ impl Jobs {
                 active: false,
                 last_request: None,
                 release: None,
-            }),
-            spotify: Mutex::new(SpotifyState {
-                phase: "idle".to_owned(),
-                active: false,
             }),
         })
     }
@@ -89,6 +78,9 @@ impl Jobs {
     }
 
     pub(crate) fn update_state(&self) -> Value {
+        if cfg!(feature = "microsoft-store") {
+            return json!({"type":"lummix-update","phase":"store","current":self.version});
+        }
         let (phase, message, release) = self
             .update
             .lock()
@@ -106,6 +98,9 @@ impl Jobs {
     }
 
     pub(crate) fn update_command(self: &Arc<Self>, command: &str) {
+        if cfg!(feature = "microsoft-store") {
+            return;
+        }
         let (action, selected) = {
             let Ok(mut state) = self.update.lock() else {
                 return;
@@ -218,75 +213,6 @@ impl Jobs {
         }
     }
 
-    pub(crate) fn spotify_state(&self) -> Value {
-        let phase = self
-            .spotify
-            .lock()
-            .map(|state| state.phase.clone())
-            .unwrap_or_else(|_| "failed".to_owned());
-        json!({"type":"lummix-spotify-setup","phase":phase})
-    }
-
-    pub(crate) fn spotify_begin(self: &Arc<Self>) {
-        {
-            let Ok(mut state) = self.spotify.lock() else {
-                return;
-            };
-            if state.active || self.stopping() {
-                return;
-            }
-            state.active = true;
-            state.phase = "checking".to_owned();
-        }
-        self.changed(desktop::SPOTIFY);
-        let jobs = self.clone();
-        if thread::Builder::new()
-            .name("Lummix Spotify setup".to_owned())
-            .spawn(move || {
-                let saved = profile::load_profile(
-                    &jobs.profile.join("spotify-locations.json"),
-                    |locations| {
-                        locations.iter().all(|(key, value)| {
-                            (key == "desktop" || key == "store")
-                                && value
-                                    .as_str()
-                                    .is_some_and(|path| Path::new(path).is_absolute())
-                        })
-                    },
-                )
-                .ok();
-                let preferred = saved
-                    .as_ref()
-                    .and_then(|locations| locations.get("desktop"))
-                    .and_then(Value::as_str)
-                    .map(Path::new);
-                let phase = lummix_media::api::spotify_setup(&jobs.profile, preferred, |phase| {
-                    if !phase.is_empty() {
-                        if let Ok(mut state) = jobs.spotify.lock() {
-                            state.phase = phase.to_owned();
-                        }
-                        jobs.changed(desktop::SPOTIFY);
-                    }
-                    !jobs.stopping()
-                });
-                jobs.finish_spotify(phase);
-            })
-            .is_err()
-        {
-            self.finish_spotify(Err("Spotify worker unavailable".into()));
-        }
-    }
-
-    fn finish_spotify(&self, phase: Result<String, String>) {
-        if phase.is_err() && !self.stopping() {
-            diagnostics::record(&self.profile, self.version, "spotify_setup_failed");
-        }
-        if let Ok(mut state) = self.spotify.lock() {
-            state.active = false;
-            state.phase = phase.unwrap_or_else(|_| "failed".to_owned());
-        }
-        self.changed(desktop::SPOTIFY);
-    }
 }
 
 fn failure(
@@ -299,5 +225,24 @@ fn failure(
         Failure::Cancelled if matches!(action, UpdateAction::Install) => ("ready", "Stop your mix before installing. If the mixer is still starting, try again in a moment.", Some("update_busy")),
         Failure::Storage if matches!(action, UpdateAction::Install) => ("ready", "Windows could not open the installer. Check Windows Security or try again.", Some("update_blocked")),
         _ => ("error", "Couldn’t save the update. Check your free disk space and try again.", Some("update_storage")),
+    }
+}
+
+#[cfg(all(test, feature = "microsoft-store"))]
+mod store_update_tests {
+    use super::Jobs;
+
+    #[test]
+    fn store_updates_never_schedule_a_standalone_download_or_install() {
+        let profile = std::env::temp_dir().join(format!("lummix-store-update-{}", std::process::id()));
+        let jobs = Jobs::new(&profile, "1.0.9");
+        for command in ["auto", "check", "download", "install"] {
+            jobs.update_command(command);
+            assert_eq!(jobs.update_state()["phase"], "store");
+            let state = jobs.update.lock().unwrap();
+            assert!(!state.active);
+            assert!(state.last_request.is_none());
+        }
+        assert!(!profile.join("Updates").exists());
     }
 }
