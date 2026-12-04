@@ -34,7 +34,7 @@ jobs:
       - name: Test the native XSOverlay listener in Chromium
         shell: pwsh
         env:
-          LUMMIX_HOST_DLL: ${{ github.workspace }}/.build/host/release/lummix_host.dll
+          LUMMIX_HOST_DLL: ${{ github.workspace }}/.build/host/x86_64-pc-windows-msvc/release/lummix_host.dll
         run: ./.venv/Scripts/python.exe -m unittest discover -s tests/ui -p test_wrist_controls.py -v
       - name: Fetch the pre-Rust mixer for independent verification
         if: github.event_name == 'workflow_dispatch'
@@ -76,7 +76,7 @@ jobs:
             .build/qa/dsp-replay/rust/app-cases/
       - name: Test XSOverlay add-on installation and removal
         env:
-          LUMMIX_HOST_DLL: ${{ github.workspace }}/.build/host/release/lummix_host.dll
+          LUMMIX_HOST_DLL: ${{ github.workspace }}/.build/host/x86_64-pc-windows-msvc/release/lummix_host.dll
         shell: pwsh
         run: ./.venv/Scripts/python.exe -m unittest discover -s tests -p test_xsoverlay_install.py -v
       - name: Test Windows Installer rollback and retry

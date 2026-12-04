@@ -1,0 +1,20 @@
+{
+  "title": "Lummix",
+  "shortDescription": "Browse Spotify inside Lummix, balance your microphone and music for VRChat, and adjust your listening volume from your wrist.",
+  "description": "Open your Spotify library inside Lummix on Windows. Sign in to browse your playlists, search for a song, or manage the queue. Switch to Now playing for the album cover and playback controls. Global pulse can light the edges of the window in time with the music.\n\nYour microphone and music have separate faders. Music sharing starts off. When you turn it on, the faders adjust what reaches VRChat. Mute the outgoing music to keep listening privately, or turn on Lower music while I talk so your voice stays clear. Share audio you have permission to play for others.\n\nGet started\n1. In Library, sign in to Spotify and play a song.\n2. Open Settings → Audio routing → Set up Lummix. Choose your microphone and save it. If prompted, approve the VB-Audio virtual cable driver and restart Windows.\n3. In VRChat, open Settings → Audio & Voice → Microphone and choose the recording device shown by Lummix. To include music, turn on Send web music to VRChat in Lummix’s Audio routing settings.\n\nOptional wrist controls work with your own installation of XSOverlay or OVR Toolkit. Open its page in Lummix Settings to install the add-on. The wrist slider adjusts Spotify’s listening volume. The two mute buttons control the outgoing mix.",
+  "releaseNotes": "Spotify’s web player is built into the mixer. Now playing follows the album artwork, and Global pulse can light all four window edges to the beat. The Library fits its rounded frame, including at different Windows scaling settings. You can choose when an idle Library returns to Now playing. XSOverlay and OVR Toolkit wrist controls support Spotify playback, listening volume and separate mix mutes.",
+  "screenshots": [
+    {
+      "file": "01-desktop.png",
+      "caption": "Now playing with original sample artwork. Separate faders control the microphone and music levels sent to VRChat."
+    },
+    {
+      "file": "02-library.png",
+      "caption": "Web player settings let you choose when an idle Library returns to Now playing and when a paused player sleeps."
+    },
+    {
+      "file": "03-wrist.png",
+      "caption": "XSOverlay wrist preview with a sample track. Mute the microphone or outgoing music and adjust Spotify’s listening volume."
+    }
+  ]
+}

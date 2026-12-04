@@ -1,13 +1,5 @@
 const parentOrigin = 'http://127.0.0.1:41835';
-const accent = Object.values(savedSettings.AccentColor || {r:.48,g:.04,b:.65}).slice(0,3)
-  .map(value=>Math.round(value*255).toString(16).padStart(2,'0')).join('');
 const paletteKeys = ['Hi','Mid','Dark','Contrast','Accent','AccentBright','Confirm','Warning','Error'];
-const fixtureTheme = {
-  ThemeType:1, UseMediaTheme:!!savedSettings.MediaThemeing,
-  Hi:savedSettings.UseDarkTheme?'555555':'eeeeee', Mid:savedSettings.UseDarkTheme?'444444':'dddddd',
-  Dark:savedSettings.UseDarkTheme?'333333':'cccccc', Contrast:savedSettings.UseDarkTheme?'ffffff':'111111',
-  Accent:accent, AccentBright:accent, Confirm:'73da79', Warning:'ffcc76', Error:'ff7474'
-};
 let socket, currentTheme=fixtureTheme, parentTarget=parentOrigin, playing=true, selected=0;
 const tracks=['Moonlight Bus','Blue Hour Loop','Night Ferry'];
 const embedded = window.parent!==window;
@@ -338,10 +330,7 @@ class FixtureSocket extends EventTarget {
   }
 }
 window.WebSocket=FixtureSocket;
-let tileState = {micMuted:false, musicMuted:false, musicTarget:'spotify', musicLevel:100, linked:true};
-const wristSnapKey='lum-pref-slider-snap';
-let wristSnap=10;
-try{const saved=localStorage.getItem(wristSnapKey);if(['0','5','10','20'].includes(saved))wristSnap=Number(saved);}catch{}
+let tileState = {micMuted:false, musicMuted:false, musicTarget:'spotify', linked:true};
 function paintTile(next){
   tileState={...tileState,...next};
   const mic=document.getElementById('lum-ref-mute'), music=document.getElementById('lum-ref-music');
@@ -355,15 +344,6 @@ function paintTile(next){
   setButton(mic,tileState.micMuted,'microphone');
   const spotify=tileState.musicTarget!=='local';
   setButton(music,tileState.musicMuted,spotify?'music in the Lummix output':'local music in the game mix');
-  const level=document.getElementById('lum-personal-level');
-  level.step='any';
-  level.disabled=!tileState.linked;
-  level.value=tileState.musicLevel;
-  level.setAttribute('aria-label','Music output gain');
-  level.setAttribute('aria-valuetext',tileState.musicLevel+' percent output gain');
-  level.parentElement.title=level.getAttribute('aria-label');
-  level.style.setProperty('--lum-fill',tileState.musicLevel/2+'%');
-  document.getElementById('lum-volume-value').textContent=tileState.musicLevel+'%';
   mic.querySelector('span').setAttribute('mIcon',tileState.micMuted?'mic_off':'mic');
   music.querySelector('span').className='bi bi-music-note-beamed';
 }
@@ -376,7 +356,7 @@ window.addEventListener('message',event=>{
     const layer=document.querySelector('.lum-wrist-pulse');
     if(layer && typeof data.value==='number' && Number.isFinite(data.value)){
       layer.style.opacity=document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches
-        ? 0 : Math.max(0,Math.min(.45,data.value));
+        ? 0 : Math.max(0,Math.min(1,data.value));
     }
   } else if(data.type==='lum-control-colors' && event.origin===parentOrigin){
     if(![data.accent,data.bed,data.ink].every(value=>typeof value==='string' && /^#[0-9a-f]{6}$/i.test(value)))return;
@@ -420,11 +400,7 @@ window.addEventListener('message',event=>{
     if(!['micMuted','linked','outputActive'].every(key=>typeof data[key]==='boolean'))return;
     wristLinked=data.linked;
     appearanceTransport();
-    if(event.origin===parentOrigin && [0,5,10,20].includes(data.snapPoints) && data.snapPoints!==wristSnap){
-      wristSnap=data.snapPoints;
-      try{localStorage.setItem(wristSnapKey,String(wristSnap));}catch{}
-    }
-    paintTile({micMuted:data.micMuted, musicMuted:data.musicMuted===true, musicTarget:data.musicTarget==='local'?'local':'spotify',musicLevel:Number.isFinite(data.musicLevel) && data.musicLevel>=0 && data.musicLevel<=200?data.musicLevel:tileState.musicLevel,linked:data.linked});
+    paintTile({micMuted:data.micMuted, musicMuted:data.musicMuted===true, musicTarget:data.musicTarget==='local'?'local':'spotify',linked:data.linked});
   } else if(data.type==='lum-wrist-theme'){
     const theme=data.theme;
     if(!theme || ![1,2].includes(theme.ThemeType) ||
@@ -462,25 +438,6 @@ window.addEventListener('DOMContentLoaded',()=>{
   new MutationObserver(reportEffectivePalette).observe(document.documentElement,{attributes:true,attributeFilter:['style']});
   setTimeout(reportEffectivePalette,150);
   const standalone=window.parent===window;
-  const wristLevel=document.getElementById('lum-personal-level');
-  wristLevel.step='any';
-  wristLevel.addEventListener('input',e=>{
-    const step=wristSnap||1;
-    const value=Math.min(200,Math.max(0,Math.round(e.target.valueAsNumber/step)*step));paintTile({musicLevel:value});
-    if(!standalone)window.parent.postMessage({type:'lum-wrist-music-level',value},parentTarget);
-  });
-  wristLevel.addEventListener('keydown',event=>{
-    const v=wristLevel.valueAsNumber,s=wristSnap||1;
-    const values={ArrowRight:(Math.floor(v/s)+1)*s,ArrowUp:(Math.floor(v/s)+1)*s,
-      ArrowLeft:(Math.ceil(v/s)-1)*s,ArrowDown:(Math.ceil(v/s)-1)*s,Home:0,End:200,
-      PageUp:Math.round((v+20)/s)*s,PageDown:Math.round((v-20)/s)*s};
-    if(event.altKey||event.ctrlKey||event.metaKey||!Object.hasOwn(values,event.key))return;
-    event.preventDefault();
-    const next=Math.min(200,Math.max(0,values[event.key]));
-    if(next===v)return;
-    wristLevel.value=next;
-    for(const name of ['input','change'])wristLevel.dispatchEvent(new Event(name,{bubbles:true}));
-  });
   for(const [id,key,type] of [['lum-ref-mute','micMuted','lum-wrist-toggle-mic'],['lum-ref-music','musicMuted','lum-wrist-toggle-music']]){
     document.getElementById(id).addEventListener('click',()=>{if(standalone)paintTile({[key]:!tileState[key]});else window.parent.postMessage({type},parentTarget);});
   }

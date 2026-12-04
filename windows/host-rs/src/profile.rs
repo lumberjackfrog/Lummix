@@ -25,6 +25,7 @@ use windows_sys::Win32::System::IO::OVERLAPPED;
 
 const LOCKFILE: &str = ".settings-lock";
 const BACKUP: &str = "settings-backup.json";
+const STUDIO_PREFERENCES: &str = "studio-preferences.json";
 const BAD_JSON: u32 = 0x10000;
 const BAD_SCHEMA: u32 = 0x10001;
 const CALLBACK_ERROR: u32 = 0x10002;
@@ -260,12 +261,14 @@ fn load(
     check: &impl Fn(&Map<String, Value>) -> Result<(), u32>,
     warnings: &mut u32,
 ) -> Result<Map<String, Value>, u32> {
-    let primary = read(path).and_then(|data| {
+    let primary = read(path).and_then(|mut data| {
+        let migrated = key == STUDIO_PREFERENCES && migrate_stored_player(&mut data);
         check(&data)?;
-        Ok(data)
+        Ok((data, migrated))
     });
     match primary {
-        Ok(data) => {
+        Ok((data, migrated)) => {
+            if migrated { write(path, &data)?; }
             mirror(backup, key, &data, warnings);
             Ok(data)
         }
@@ -273,12 +276,26 @@ fn load(
             let Some(section) = backup_sections(backup)?.remove(key) else {
                 return Err(status);
             };
-            let Value::Object(data) = section else {
+            let Value::Object(mut data) = section else {
                 return Err(BAD_JSON);
             };
+            // A backup can predate an opt-out. Close both sharing gates before validation,
+            // including the Python FFI callback which retains its validated document.
+            if key == STUDIO_PREFERENCES {
+                migrate_stored_player(&mut data);
+                if let Some(settings) = data.get_mut("settings").and_then(Value::as_object_mut) {
+                    for key in ["vrchatNowPlaying", "spotifyWebBroadcast"] {
+                        if let Some(consent @ Value::Bool(true)) = settings.get_mut(key) {
+                            *consent = Value::Bool(false);
+                        }
+                    }
+                }
+            }
             check(&data)?;
             if write(path, &data).is_err() {
                 *warnings |= RESTORE_FAILED;
+            } else if key == STUDIO_PREFERENCES {
+                mirror(backup, key, &data, warnings);
             }
             Ok(data)
         }
@@ -356,13 +373,32 @@ pub(crate) fn save_profile(path: &Path, data: &Map<String, Value>) -> Result<(),
     transaction(path, 0, &encoded, None, &mut 0)
 }
 
+// Audio consent and mute must never be rolled back to an older backup.
+pub(crate) fn load_current_profile(
+    path: &Path,
+    valid: impl Fn(&Map<String, Value>) -> bool,
+) -> Result<Map<String, Value>, u32> {
+    let folder = path.parent().ok_or(ERROR_INVALID_PARAMETER)?;
+    let _lock = ProfileLock::acquire(folder).map_err(error_number)?;
+    let mut data = read(path)?;
+    if path.file_name().is_some_and(|name| name == STUDIO_PREFERENCES) {
+        migrate_stored_player(&mut data);
+    }
+    if !valid(&data) {
+        return Err(BAD_SCHEMA);
+    }
+    Ok(data)
+}
+
 pub(crate) fn valid_studio_settings(settings: &Map<String, Value>) -> bool {
     use base64::{engine::general_purpose::STANDARD, Engine};
     settings.iter().all(|(key, value)| match key.as_str() {
-        "sounds" | "followTheme" | "dark" | "companion" | "globalPulse" | "closeToTray" => {
+        "sounds" | "followTheme" | "dark" | "companion" | "globalPulse" | "reducedMotionBeatGlow" | "closeToTray" | "spotifyWebSleep" | "spotifyWebMemorySaver" | "spotifyWebBroadcast" => {
             value.is_boolean()
         }
         "snap" => matches!(value.as_u64(), Some(0 | 5 | 10 | 20)),
+        "spotifyLibraryReturnSeconds" => matches!(value.as_u64(), Some(0 | 30 | 60 | 120 | 300)),
+        "spotifyPlayer" => value == "web",
         "background" => matches!(value.as_str(), Some("album" | "custom")),
         "image" => value
             .as_str()
@@ -372,24 +408,47 @@ pub(crate) fn valid_studio_settings(settings: &Map<String, Value>) -> bool {
             .is_some_and(|bytes| {
                 bytes.starts_with(b"\xff\xd8\xff") && bytes.ends_with(b"\xff\xd9")
             }),
-        _ => false,
+        _ => crate::vrchat_chatbox::valid_setting(key, value),
     })
 }
 
-pub(crate) fn update_profile(
-    path: &Path,
-    changes: Map<String, Value>,
-    valid: impl Fn(&Map<String, Value>) -> bool,
-) -> Result<(), u32> {
-    let folder = path.parent().ok_or(ERROR_INVALID_PARAMETER)?;
-    let key = path
-        .file_name()
-        .and_then(|key| key.to_str())
-        .ok_or(ERROR_INVALID_PARAMETER)?;
-    let backup = folder.join(BACKUP);
-    let _lock = ProfileLock::acquire(folder).map_err(error_number)?;
-    let check = |data: &Map<String, Value>| if valid(data) { Ok(()) } else { Err(BAD_SCHEMA) };
-    merge(path, &backup, key, changes, &check, &mut 0)
+fn fresh_studio_settings() -> Map<String, Value> {
+    Map::from_iter([("spotifyPlayer".into(), "web".into())])
+}
+
+// Reading an older profile changes only the player and closes its outgoing audio gate.
+fn migrate_stored_player(doc: &mut Map<String, Value>) -> bool {
+    let Some(settings) = doc.get_mut("settings").and_then(Value::as_object_mut) else { return false; };
+    match settings.get("spotifyPlayer") {
+        None => (),
+        Some(value) if value == "desktop" || value == "soloist" => (),
+        _ => return false,
+    }
+    settings.insert("spotifyPlayer".into(), "web".into());
+    settings.remove("spotifyWebBroadcast");
+    true
+}
+
+fn valid_studio_document(doc: &Map<String, Value>) -> bool {
+    doc.get("settings")
+        .and_then(Value::as_object)
+        .is_some_and(valid_studio_settings)
+}
+
+fn take_studio_settings(mut doc: Map<String, Value>) -> Result<Map<String, Value>, u32> {
+    match doc.remove("settings") {
+        Some(Value::Object(settings)) => Ok(settings),
+        _ => Err(BAD_SCHEMA),
+    }
+}
+
+/// Connection diagnostics must never restore, migrate, mirror or change the saved settings.
+pub(crate) fn current_studio_preferences(path: &Path) -> Result<Map<String, Value>, u32> {
+    match load_current_profile(path, valid_studio_document) {
+        Ok(doc) => take_studio_settings(doc),
+        Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Ok(fresh_studio_settings()),
+        Err(error) => Err(error),
+    }
 }
 
 fn merge(
@@ -422,6 +481,9 @@ pub(crate) fn studio_preferences(
     patch: Option<&Map<String, Value>>,
     migrate: bool,
 ) -> Result<Map<String, Value>, u32> {
+    if patch.is_some_and(|settings| !valid_studio_settings(settings)) {
+        return Err(BAD_SCHEMA);
+    }
     let folder = path.parent().ok_or(ERROR_INVALID_PARAMETER)?;
     let key = path
         .file_name()
@@ -429,17 +491,12 @@ pub(crate) fn studio_preferences(
         .ok_or(ERROR_INVALID_PARAMETER)?;
     let backup = folder.join(BACKUP);
     let _lock = ProfileLock::acquire(folder).map_err(error_number)?;
-    let check =
-        |profile: &Map<String, Value>| match profile.get("settings").and_then(Value::as_object) {
-            Some(settings) if valid_studio_settings(settings) => Ok(()),
-            _ => Err(BAD_SCHEMA),
-        };
+    let check = |doc: &Map<String, Value>| {
+        if valid_studio_document(doc) { Ok(()) } else { Err(BAD_SCHEMA) }
+    };
     let mut existing = match load(path, &backup, key, &check, &mut 0) {
-        Ok(mut doc) => doc
-            .remove("settings")
-            .and_then(|s| s.as_object().cloned())
-            .ok_or(BAD_SCHEMA)?,
-        Err(2 | 3) => Map::new(),
+        Ok(doc) => take_studio_settings(doc)?,
+        Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => fresh_studio_settings(),
         Err(e) => return Err(e),
     };
     if let Some(patch) = patch {
@@ -517,6 +574,66 @@ mod tests {
         }
     }
 
+    #[test]
+    fn player_choice_survives_restart_and_stale_migration() {
+        let fixture = Fixture::new("player-choice");
+        let path = fixture.0.join("studio-preferences.json");
+        let read = || current_studio_preferences(&path).unwrap();
+        let choice = |player: &str| Map::from_iter([("spotifyPlayer".into(), Value::from(player))]);
+        assert_eq!(read(), choice("web"));
+        assert!(!path.exists()); // A diagnostic read never writes the profile.
+        studio_preferences(&path, Some(&choice("web")), false).unwrap();
+        for rejected in ["desktop", "soloist", "unknown"] {
+            assert!(studio_preferences(&path, Some(&choice(rejected)), true).is_err());
+            assert!(studio_preferences(&path, Some(&choice(rejected)), false).is_err());
+            assert_eq!(read()["spotifyPlayer"], "web");
+        }
+    }
+
+    #[test]
+    fn library_return_setting_accepts_only_supported_delays_and_never() {
+        for value in [0,30,60,120,300] {
+            assert!(valid_studio_settings(serde_json::json!({"spotifyLibraryReturnSeconds":value}).as_object().unwrap()));
+        }
+        for value in [serde_json::json!(false),serde_json::json!(-1),serde_json::json!(45),serde_json::json!("60")] {
+            assert!(!valid_studio_settings(serde_json::json!({"spotifyLibraryReturnSeconds":value}).as_object().unwrap()));
+        }
+    }
+
+    #[test]
+    fn stored_player_migration_keeps_preferences_and_never_restores_an_old_desktop_route() {
+        let fixture = Fixture::new("stored-player");
+        let path = fixture.0.join(STUDIO_PREFERENCES);
+        let backup = fixture.0.join(BACKUP);
+        for prior in [None, Some("desktop"), Some("soloist")] {
+            let mut doc = serde_json::json!({"settings":{"snap":5,"spotifyWebMemorySaver":false}});
+            if let Some(player) = prior { doc["settings"]["spotifyPlayer"] = player.into(); }
+            let original = serde_json::to_vec(&doc).unwrap();
+            fs::write(&path, &original).unwrap();
+            assert_eq!(current_studio_preferences(&path).unwrap()["spotifyPlayer"], "web");
+            assert_eq!(fs::read(&path).unwrap(), original);
+            doc["settings"]["spotifyPlayer"] = "web".into();
+            let effective = studio_preferences(&path, None, false).unwrap();
+            assert_eq!(Value::Object(effective), doc["settings"]);
+            assert_eq!(read(&path).unwrap(), *doc.as_object().unwrap());
+            assert_eq!(backup_sections(&backup).unwrap()[STUDIO_PREFERENCES], doc);
+        }
+        let old = serde_json::json!({"settings":{"spotifyPlayer":"soloist","snap":10,"vrchatNowPlaying":true}});
+        save_profile(&path, old.as_object().unwrap()).unwrap();
+        fs::write(&path, b"broken").unwrap();
+        let recovered = studio_preferences(&path, None, false).unwrap();
+        assert_eq!(recovered["spotifyPlayer"], "web");
+        assert_eq!(recovered["snap"], 10);
+        assert_eq!(recovered["vrchatNowPlaying"], false);
+        assert_eq!(backup_sections(&backup).unwrap()[STUDIO_PREFERENCES]["settings"], Value::Object(recovered));
+        let active = serde_json::json!({"settings":{"spotifyPlayer":"web","spotifyWebBroadcast":true,"snap":20}});
+        save_profile(&path, active.as_object().unwrap()).unwrap();
+        fs::remove_file(&path).unwrap();
+        let recovered = studio_preferences(&path, None, false).unwrap();
+        assert_eq!(recovered["spotifyWebBroadcast"], false);
+        assert_eq!(recovered["snap"], 20);
+    }
+
     extern "C" fn validate_gain(data: *const u8, len: usize) -> u32 {
         let input = unsafe { std::slice::from_raw_parts(data, len) };
         let parsed = serde_json::from_slice::<Value>(input).unwrap_or(Value::Null);
@@ -562,6 +679,30 @@ mod tests {
         let decoded = decode(input.as_bytes()).unwrap();
         assert_eq!(decoded["wide"].to_string(), "184467440737095516160");
         assert_eq!(decoded["text"], "Mix \u{1f3a7}");
+    }
+
+    #[test]
+    fn chatbox_ffi_load_callback_receives_the_same_recovered_consent_as_disk() {
+        use std::sync::atomic::AtomicBool;
+        static CALLBACK_CONSENT: AtomicBool = AtomicBool::new(true);
+        extern "C" fn validate_studio(data: *const u8, length: usize) -> u32 {
+            let input = unsafe { std::slice::from_raw_parts(data, length) };
+            let Ok(doc) = serde_json::from_slice::<Value>(input) else { return 1 };
+            let Some(consent) = doc["settings"]["vrchatNowPlaying"].as_bool() else { return 1 };
+            CALLBACK_CONSENT.store(consent, Ordering::SeqCst);
+            0
+        }
+        let fixture = Fixture::new("chatbox-ffi-recovery");
+        let path = fixture.0.join("studio-preferences.json");
+        let mut warnings = 0;
+        let prior = br#"{"settings":{"vrchatNowPlaying":true,"snap":5}}"#;
+        assert_eq!(call(&path, 0, prior, None, &mut warnings), 0);
+        fs::write(&path, b"corrupt").unwrap();
+        assert_eq!(call(&path, 1, &[], Some(validate_studio), &mut warnings), 0);
+        assert!(!CALLBACK_CONSENT.load(Ordering::SeqCst));
+        let saved = read(&path).unwrap();
+        assert_eq!(saved["settings"]["vrchatNowPlaying"], false);
+        assert_eq!(saved["settings"]["snap"], 5);
     }
 
     #[test]

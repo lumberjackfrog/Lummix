@@ -177,7 +177,7 @@ jobs:
               python -B windows/tests/test_runtime.py --installed-exe $exe
               if ($LASTEXITCODE -ne 0) { throw 'Installed runtime verification failed.' }
               $report = Get-Content -Raw -LiteralPath .build/qa/verified-runtime.json | ConvertFrom-Json
-              if ($report.mediaCapabilities -notcontains 'spotify-process-mix-v1') { throw 'Installed process capture capability is missing.' }
+              if ($report.mediaCapabilities -notcontains 'spotify-web-process-mix-v1') { throw 'Installed process capture capability is missing.' }
               "Checked the source content and byte-exact HTTP responses of $($report.studioAssetsExact) installed studio assets. Spotify status was $($report.spotify.state) and capture was $($report.readOnlyMic.spotifyCapture)." >> $env:GITHUB_STEP_SUMMARY
               if ($report.studioAssetsWithDifferentLineEndings) {
                 "$($report.studioAssetsWithDifferentLineEndings.Count) assets differed from the checkout only in line endings." >> $env:GITHUB_STEP_SUMMARY

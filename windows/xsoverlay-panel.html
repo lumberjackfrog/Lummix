@@ -2,41 +2,62 @@
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Lummix wrist controls</title>
 <style>
-:root{color-scheme:dark;--surface:#35333b;--ink:#fff;--accent:#c1a4ff;font:600 14px/1.2 "Segoe UI",sans-serif}
+:root{color-scheme:dark;--surface:#35333b;--ink:#fff;--accent:#c1a4ff;--rail:#242329;font:600 14px/1.2 "Segoe UI",sans-serif}
 *{box-sizing:border-box}html,body{margin:0;height:100%;background:transparent;color:var(--ink)}
 body{display:grid;place-items:center}main{width:min(100%,420px);height:min(100%,300px);display:grid;grid-template-columns:minmax(0,2fr) minmax(32px,1fr);grid-template-rows:1fr 1fr;background:var(--surface);border-radius:16px;overflow:hidden}
-button,label{display:grid;place-items:center;color:inherit;background:transparent;border:0}
-button{width:100%;height:100%;position:relative;cursor:pointer}button+button{grid-column:1;border-top:1px solid color-mix(in srgb,var(--ink) 20%,transparent)}
+button,.fader{display:grid;place-items:center;color:inherit;background:transparent;border:0}
+button{width:100%;height:100%;position:relative;cursor:pointer}button+button{grid-column:1;border-top:1px solid #8885;border-top-color:color-mix(in srgb,var(--ink) 20%,transparent)}
 button svg{width:min(55%,52px);height:auto;aspect-ratio:1;display:block;fill:currentColor}
 button[aria-pressed="true"] .slash{display:block}.slash{display:none;stroke:var(--ink);stroke-width:2.7;paint-order:stroke}
-button[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 22%,transparent)}
-button:disabled,input:disabled{opacity:.45}button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
-label{grid-column:2;grid-row:1/3;border-left:1px solid color-mix(in srgb,var(--ink) 20%,transparent);grid-template-rows:minmax(0,1fr) 1.1em;padding:8px 1px 5px}
-input{writing-mode:vertical-lr;direction:rtl;width:30px;height:100%;min-height:0;margin:0;accent-color:var(--accent);cursor:pointer}
+button[aria-pressed="true"]{box-shadow:inset 0 0 0 2px var(--accent);background:color-mix(in srgb,var(--accent) 22%,transparent)}
+button:disabled,[aria-disabled=true]{opacity:.45}button:focus-visible,#gain:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+.fader{grid-column:2;grid-row:1/3;border-left:1px solid #8885;border-left-color:color-mix(in srgb,var(--ink) 20%,transparent);grid-template-rows:minmax(0,1fr) 1.1em;padding:6px 1px 5px}
+#gain{width:100%;height:100%;min-height:0;position:relative;touch-action:none;user-select:none;cursor:pointer;--position:50%;--fill:50%}
+#gain[aria-disabled=true]{cursor:default}
+.rail{position:absolute;inset-block:7px;left:50%;transform:translateX(-50%);width:6px;border-radius:4px;
+  background:linear-gradient(to top,var(--accent) var(--fill),var(--rail) var(--fill));
+  box-shadow:0 0 0 1px #8885,inset 0 0 0 1px #08090a55}
+.rail::before{content:"";position:absolute;top:50%;left:-3px;right:-3px;height:1px;background:var(--ink);opacity:.65}
+.thumb{position:absolute;top:var(--position);left:50%;transform:translate(-50%,-50%);width:24px;height:14px;border:1px solid #c9d1db;border-radius:4px;
+  background:repeating-linear-gradient(90deg,#fff0 0 2px,#fff2 2px 3px),
+    linear-gradient(#f4f4f3,#bbc1c7 40%,#202b39 46% 52%,#edf0f3 53% 59%,#8c949f);
+  box-shadow:0 2px 4px #060815a3}
 output{font-size:clamp(9px,5vw,15px);line-height:1;font-variant-numeric:tabular-nums}
 #status{position:absolute;bottom:3px;inset-inline:3px;text-align:center;margin:0;background:var(--surface);color:var(--ink);padding:3px;border-radius:4px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 </style>
 <main aria-label="Lummix controls">
 <button id="mic" type="button" aria-label="Mute microphone" aria-pressed="false" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11h2a5 5 0 0 0 10 0h2a7 7 0 0 1-6 6.93V21h3v2H8v-2h3v-3.07A7 7 0 0 1 5 11Z"/><path class="slash" d="M2 2l20 20"/></svg></button>
 <button id="music" type="button" aria-label="Mute music in the mix" aria-pressed="false" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4.7 21 2v14.2c0 2-1.8 3.6-4 3.6s-3.7-1.1-3.7-2.8c0-2 2.5-3.8 5.2-3.4V7L12 8.6v10c0 2-1.9 3.7-4.2 3.7s-3.8-1.2-3.8-3c0-2 2.8-3.7 6-3.2Z"/><path class="slash" d="M2 2l20 20"/></svg></button>
-<label><input id="gain" type="range" min="0" max="200" step="10" value="100" aria-label="Music output gain" disabled><output for="gain">—</output></label>
+<div class="fader"><div id="gain" tabindex="-1" role="slider" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuetext="Unavailable" aria-label="Spotify Web volume" aria-describedby="volume-help" aria-disabled="true" title="Spotify Web volume unavailable"><div class="rail"><div class="thumb"></div></div></div><output>—</output><span id="volume-help" class="sr-only"></span><span id="volume-status" class="sr-only" role="status"></span></div>
 </main><p id="status" role="status">Connecting to Lummix…</p>
 <script src="/controls-bridge.js"></script>
 <script>
 (async () => {
 'use strict';
 const mic=document.querySelector('#mic'), music=document.querySelector('#music'), gain=document.querySelector('#gain');
+const rail=gain.querySelector('.rail'), thumb=rail.querySelector('.thumb');
 const value=document.querySelector('output'), status=document.querySelector('#status'), nested=window.parent!==window;
-let dragging=false, lastStep=0, lastBeat=0, step=10;
+const volumeStatus=document.getElementById('volume-status'), volumeHelp=document.getElementById('volume-help');
+let pointer=null, grabOffset=0, lastBeat=0;
+let playerVolume=null, playerVolumeStep=1, volumeRevision=-1, desired=null, pendingVolume=null, volumeTimer, parentOrigin='*';
+let vendorPalette, desktopPalette, lastPalette='', lastGlow='';
 function heartbeat(type){if(nested)parent.postMessage({type},'*');}
-window.addEventListener('message',event=>{
-  if(!nested || event.source!==parent || event.data?.type!=='lummix-wrist-theme')return;
-  for(const [key,prop] of [['surface','surface'],['text','ink'],['accent','accent']]){
-    const color=event.data[key];
+function paintPalette(){
+  const palette=desktopPalette||vendorPalette;
+  const signature=JSON.stringify(palette);
+  if(!palette || signature===lastPalette)return;
+  lastPalette=signature;
+  for(const [key,prop] of [['surface','surface'],['text','ink'],['accent','accent'],['rail','rail']]){
+    const color=palette[key];
     if(typeof color==='string' && /^(#|rgba?\()/i.test(color) && CSS.supports('color',color))
       document.documentElement.style.setProperty('--'+prop,color);
+    else document.documentElement.style.removeProperty('--'+prop);
   }
-});
+  const glow=desktopPalette?.accent||'';
+  if(nested && glow!==lastGlow)parent.postMessage({type:'lummix-wrist-glow',glow},'*');
+  lastGlow=glow;
+}
 let controls;
 try {
   controls = await window.LumControls;
@@ -45,63 +66,142 @@ try {
   heartbeat('lummix-wrist-unavailable');
   return;
 }
+function ready(){
+  if(!controls.online() && playerVolume===null){lastBeat=0;heartbeat('lummix-wrist-unavailable');return;}
+  const now=Date.now();
+  if(now-lastBeat>4000){lastBeat=now;heartbeat('lummix-wrist-ready');}
+}
+function drawVolume(){
+  const available=playerVolume!==null;
+  const thumbValue=pointer!==null?(desired??pendingVolume??playerVolume):playerVolume;
+  gain.style.setProperty('--position',(100-(thumbValue??0))+'%');
+  gain.style.setProperty('--fill',(thumbValue??0)+'%');
+  if(available)gain.setAttribute('aria-valuenow',String(playerVolume));else gain.removeAttribute('aria-valuenow');
+  gain.setAttribute('aria-valuetext',available?playerVolume+'%':'Unavailable');
+  gain.setAttribute('aria-disabled',String(!available));
+  gain.setAttribute('aria-busy',String(pendingVolume!==null));
+  const help='Changes what you hear and the Spotify audio sent to VRChat. Adjust outgoing gain separately in the desktop mixer.';
+  const increment=available?' Each step is '+playerVolumeStep+' percentage point'+(playerVolumeStep===1?'.':'s.'):'';
+  if(volumeHelp.textContent!==help+increment)volumeHelp.textContent=help+increment;
+  gain.title=available?'Spotify Web volume · '+playerVolume+'%. '+help+increment:'Spotify Web volume unavailable';
+  gain.tabIndex=available?0:-1;
+  value.textContent=available?playerVolume+'%':'—';
+}
+function submitVolume(){
+  if(!nested || pendingVolume!==null || playerVolume===null || desired===null)return;
+  const target=desired;desired=null;
+  if(target===playerVolume){drawVolume();return;}
+  pendingVolume=target;
+  parent.postMessage({type:'lummix-wrist-volume-set',value:target,revision:volumeRevision},parentOrigin);
+  clearTimeout(volumeTimer);
+  volumeTimer=setTimeout(()=>finishVolume('Spotify did not confirm the volume change'),2500);
+  drawVolume();
+}
+function finishVolume(message){
+  clearTimeout(volumeTimer);
+  pendingVolume=null;volumeStatus.textContent=message;
+  drawVolume();submitVolume();
+}
+function selectVolume(target){
+  if(!Number.isInteger(target) || playerVolume===null)return;
+  if(target!==100)target=Math.min(100,Math.round(target/playerVolumeStep)*playerVolumeStep);
+  if(target===(desired??pendingVolume??playerVolume))return;
+  desired=target;submitVolume();drawVolume();
+}
+window.addEventListener('message',event=>{
+  if(!nested || event.source!==parent)return;
+  const data=event.data;
+  if(data?.type==='lummix-wrist-theme'){
+    vendorPalette=data;paintPalette();
+  }else if(data?.type==='lummix-wrist-volume'){
+    if(!Number.isSafeInteger(data.revision))return;
+    parentOrigin=event.origin==='null'?'*':event.origin;
+    playerVolume=Number.isInteger(data.value)&&data.value>=0&&data.value<=100?data.value:null;
+    playerVolumeStep=Number.isInteger(data.step)&&data.step>=1&&data.step<=100?data.step:1;
+    volumeRevision=data.revision;
+    if(playerVolume===null){desired=null;pointer=null;}
+    finishVolume(playerVolume===null?'Spotify Web volume unavailable':'Spotify Web volume '+playerVolume+'%');
+    draw();ready();
+  }else if(data?.type==='lummix-wrist-volume-error' && data.value===pendingVolume){
+    finishVolume('Spotify did not confirm the volume change');
+  }
+});
+heartbeat('lummix-wrist-mounted');
 function draw(){
   const shown=controls.shown(), online=controls.online();
   mic.setAttribute('aria-pressed',String(!!shown.micMuted));
   music.setAttribute('aria-pressed',String(!!shown.musicMuted));
   mic.setAttribute('aria-label',shown.micMuted?'Unmute microphone':'Mute microphone');
   music.setAttribute('aria-label',shown.musicMuted?'Unmute music in the mix':'Mute music in the mix');
-  if(!dragging && Number.isInteger(shown.musicGain))gain.value=String(shown.musicGain);
-  value.textContent=online?gain.value+'%':'—';
-  mic.disabled=music.disabled=gain.disabled=!online;
-  status.hidden=online;if(!online)status.textContent='Open the Lummix desktop app';
+  drawVolume();
+  mic.disabled=music.disabled=!online;
+  status.hidden=online || playerVolume!==null;if(!status.hidden)status.textContent='Open the Lummix desktop app';
 }
 async function request(path,patch){
   const headers={'X-Lummix-Panel':'1'};
-  const options={headers,cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(3000)};
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),3000);
+  const options={headers,cache:'no-store',credentials:'omit',signal:controller.signal};
   if(patch){headers['Content-Type']='application/json';options.method='POST';options.body=JSON.stringify(patch);}
-  const res=await fetch(path,options);if(!res.ok)throw Error('Mixer unavailable');return res.json();
+  try {
+    const res=await fetch(path,options);
+    if(!res.ok)throw Error('Mixer unavailable');
+    return await res.json();
+  } finally {clearTimeout(timer);}
 }
 async function exchange(poll = false){
   let patch=controls.next(true,poll);
   if(patch===undefined)return;
   while(patch!==undefined){
     try{
-      controls.commit(await request('/controls',patch));
+      const result=await request('/controls',patch);
+      controls.commit(result);
+      desktopPalette=result.appearance;
+      paintPalette();
       draw();
     }catch{
       controls.fail(false);
-      lastBeat=0;
-      heartbeat('lummix-wrist-unavailable');
-      draw();
+      desktopPalette=null;
+      paintPalette();
+      draw();ready();
       return;
     }
     patch=controls.next(true,false);
   }
-  const now=Date.now();
-  if(now-lastBeat>4000){heartbeat('lummix-wrist-ready');lastBeat=now;}
-  if(now-lastStep>5000){
-    lastStep=now;
-    try{
-      const data=await request('/step');
-      if([1,5,10,20].includes(data.step))step=data.step;
-    }catch{}
-  }
+  ready();
 }
 function send(patch){controls.change(patch);draw();exchange();}
 mic.onclick=()=>send({micMuted:!controls.shown().micMuted});
 music.onclick=()=>send({musicMuted:!controls.shown().musicMuted});
-gain.step='1';
-const slider=key=>controls.slider(0,200,step,false,gain.valueAsNumber,key);
-gain.onpointerdown=()=>{dragging=true;};
-gain.oninput=()=>{value.textContent=slider()+'%';};
-gain.onchange=()=>{dragging=false;send({musicGain:slider()});};
-gain.onpointerup=gain.onpointercancel=gain.onblur=()=>{dragging=false;};
+function moveGain(event){
+  if(event.pointerId!==pointer || playerVolume===null)return;
+  const bounds=rail.getBoundingClientRect();
+  if(bounds.height===0)return;
+  const percent=Math.round(100*(bounds.bottom-event.clientY+grabOffset)/bounds.height);
+  selectVolume(Math.max(0,Math.min(100,percent)));
+}
+gain.onpointerdown=event=>{
+  if(!event.isTrusted || playerVolume===null || pointer!==null || event.button!==0)return;
+  event.preventDefault();
+  gain.focus({preventScroll:true});
+  gain.setPointerCapture(event.pointerId);
+  pointer=event.pointerId;
+  const cap=thumb.getBoundingClientRect();
+  const onThumb=event.clientY>=cap.top && event.clientY<=cap.bottom &&
+    event.clientX>=cap.left && event.clientX<=cap.right;
+  grabOffset=onThumb?event.clientY-(cap.top+cap.height/2):0;
+  if(!onThumb)moveGain(event);
+};
+gain.onpointermove=moveGain;
+gain.onpointerup=gain.onpointercancel=gain.onlostpointercapture=event=>{
+  if(event.pointerId===pointer){pointer=null;drawVolume();}
+};
 gain.onkeydown=e=>{
-  if(e.altKey||e.ctrlKey||e.metaKey||!controls.handlesKey(e.key))return;
+  if(!e.isTrusted||playerVolume===null||e.altKey||e.ctrlKey||e.metaKey||!controls.handlesKey(e.key))return;
   e.preventDefault();
-  const next=slider(e.key);
-  if(next!==gain.valueAsNumber)send({musicGain:next});
+  const from=desired??pendingVolume??playerVolume;
+  const stop=controls.slider(0,Math.ceil(100/playerVolumeStep),1,false,from/playerVolumeStep,e.key);
+  selectVolume(Math.min(100,stop*playerVolumeStep));
 };
 setInterval(()=>{if(!document.hidden)exchange(true);},800);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)exchange(true);});

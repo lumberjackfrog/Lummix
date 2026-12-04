@@ -344,7 +344,7 @@ pub(super) fn probe(signed: &[String]) -> Result<(i32, Option<Source>)> {
     })
 }
 
-fn capture_renderer(
+pub(super) fn capture_renderer(
     tree: &std::collections::HashMap<u32, u32>,
     root: u32,
     root_created: f64,

@@ -12,9 +12,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 
-struct Com(bool);
+pub(crate) struct Com(bool);
 impl Com {
-    fn enter() -> Result<Self> {
+    pub(crate) fn enter() -> Result<Self> {
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if hr == RPC_E_CHANGED_MODE {
             return Ok(Self(false));
@@ -152,11 +152,19 @@ pub struct Pair {
     pub(crate) sink: c_int,
 }
 const NO_PAIR: Pair = Pair { mic: -1, sink: -1 };
-const RENDERS: [&str; 3] = [
-    "CABLE Input (VB-Audio Virtual Cable)",
-    "Speakers (VB-Audio Virtual Cable)",
-    "CABLE In 16 Ch (VB-Audio Virtual Cable)",
-];
+/// Preference among render endpoints already verified as belonging to the basic cable.
+pub fn cable_render_priority(name: &str) -> u8 {
+    let short = name.split_once(" (").map_or(name, |(short, _)| short).trim();
+    if short.eq_ignore_ascii_case("CABLE Input") {
+        0
+    } else if short.eq_ignore_ascii_case("Speakers") {
+        1
+    } else if short.to_ascii_lowercase().replace(' ', "").contains("16ch") {
+        3
+    } else {
+        2
+    }
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn lummix_route_indexes(
@@ -166,6 +174,13 @@ pub unsafe extern "C" fn lummix_route_indexes(
     refresh: Option<Count>,
     input: *const c_char,
     ids: *const c_char,
+) -> Pair {
+    unsafe { indexes(api, count, endpoint, refresh, input, ids, false) }
+}
+
+pub(super) unsafe fn indexes(
+    api: &Api, count: Count, endpoint: Endpoint, refresh: Option<Count>, input: *const c_char,
+    ids: *const c_char, input_only: bool,
 ) -> Pair {
     if input.is_null() || ids.is_null() {
         return NO_PAIR;
@@ -216,21 +231,15 @@ pub unsafe extern "C" fn lummix_route_indexes(
             } else {
                 unsafe { CStr::from_ptr(dev.name.cast()) }.to_string_lossy()
             };
-            let rank = (
-                dev.outputs != 2 || name.to_ascii_lowercase().contains("16 ch"),
-                RENDERS
-                    .iter()
-                    .position(|s| *s == name)
-                    .unwrap_or(RENDERS.len()),
-                i,
-            );
+            let priority = cable_render_priority(&name);
+            let rank = (dev.outputs != 2 || priority == 3, priority, i);
             if selected.is_none_or(|old| rank < old) {
                 selected = Some(rank);
             }
         }
         Some(Pair {
             mic: mic?,
-            sink: selected?.2,
+            sink: if input_only { -1 } else { selected?.2 },
         })
     };
     find()
@@ -245,7 +254,17 @@ pub unsafe extern "C" fn lummix_route_indexes(
 }
 #[cfg(test)]
 mod tests {
-    use super::kind;
+    use super::{cable_render_priority, kind};
+
+    #[test]
+    fn stereo_cable_precedes_both_multichannel_spellings_after_reinstall() {
+        for adapter in ["VB-Audio Virtual Cable", "2- VB-Audio Virtual Cable"] {
+            let stereo = cable_render_priority(&format!("CABLE Input ({adapter})"));
+            for wide in ["CABLE In 16ch", "CABLE In 16 Ch"] {
+                assert!(stereo < cable_render_priority(&format!("{wide} ({adapter})")));
+            }
+        }
+    }
     #[test]
     fn microphone_identity() {
         assert_eq!(kind("Line", "USB\\Class_01", "", "4"), Some("physical"));

@@ -9,3 +9,21 @@
 *.png binary
 *.ico binary
 windows/packaging/PortAudio-LICENSE.txt -text -whitespace
+
+# These four shipped stylesheets contain mixed line endings.
+studio/desktop-theme.css -text whitespace=trailing-space,space-before-tab,cr-at-eol
+studio/global-pulse.css -text whitespace=trailing-space,space-before-tab,cr-at-eol
+studio/mixer-console.css -text whitespace=trailing-space,space-before-tab,cr-at-eol
+studio/transport-layout.css -text whitespace=trailing-space,space-before-tab,cr-at-eol
+
+# The Store packager copies these text resources byte-for-byte.
+studio/mixer-console.js text eol=crlf
+studio/mixer-settings.css text eol=crlf
+studio/spotify-source.js text eol=crlf
+windows/wrist-tile.html text eol=crlf
+windows/wrist-fixture.js text eol=crlf
+windows/runtime/studio-assets.txt text eol=crlf
+"windows/packaging/Read me.txt" text eol=crlf
+windows/packaging/webview2-rs-LICENSE.txt text eol=crlf
+LICENSE text eol=crlf
+setup/store/AppxManifest.xml text eol=lf

@@ -83,6 +83,12 @@ def open_sheet(button, dialog):
 def settings(command, profile, chromium, *, return_frame=False):
     with mixer_frame(command, profile, chromium) as frame:
         open_sheet(frame.get_by_role("button", name="Settings", exact=True), frame.locator("#settings-dialog[open]"))
+        picker = frame.get_by_role("combobox", name="Settings category")
+        application = frame.get_by_role("tab", name="Application", exact=True)
+        if picker.is_visible():
+            picker.select_option(label="Application")
+        elif application.is_visible():
+            application.click()
         switch = frame.get_by_role("switch", name="Start with Windows")
         expect(switch).to_be_enabled(timeout=30000)
         yield frame if return_frame else switch

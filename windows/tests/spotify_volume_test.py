@@ -89,11 +89,16 @@ def chromium_probe(directory):
         <aside><section aria-label="Current track">
         <a href="https://open.spotify.com/track/2N6k0xq9jTYO1234567890">Fixture track</a>
         <a href="https://open.spotify.com/artist/3N6k0xq9jTYO1234567890">Fixture artist</a></section>
-        <div role="group" aria-label="Player controls"><button>Previous</button>
-        <button id="play">Play</button><button>Next</button></div></aside>
+        <div role="group" aria-label="Player controls"><button id="prev">Previous</button>
+        <button id="play">Play</button><button id="next">Next</button>
+        <input id="progress" aria-label="Change progress" type="range"
+        min="0" max="180000" step="1" value="75000"></div></aside>
         <script>vol.oninput=()=>document.title='Lummix-private-'+Math.round(vol.value*100);
         mute.onclick=()=>mute.textContent=mute.textContent==='Mute'?'Unmute':'Mute';
-        play.onclick=()=>play.textContent=play.textContent==='Play'?'Pause':'Play';</script>""")
+        play.onclick=()=>play.textContent=play.textContent==='Play'?'Pause':'Play';
+        progress.oninput=()=>document.title='Lummix-position-'+progress.value;
+        next.onclick=()=>document.title='Lummix-next';
+        prev.onclick=()=>document.title='Lummix-previous';</script>""")
     command=[str(chromium),"--no-first-run","--no-default-browser-check","--disable-background-networking",
              "--disable-component-update","--disable-sync","--mute-audio","--force-renderer-accessibility",
              "--disable-extensions","--user-data-dir="+str(directory/"profile"),"--app="+fixture.as_uri()]
@@ -169,6 +174,17 @@ def chromium_probe(directory):
                 time.sleep(.025)
             assert native.call(9, hwnd, 0, browser.pid)["playing"]
             assert "reason" not in native.call(9, hwnd, 2, browser.pid)
+            assert playing["canPrevious"] and playing["canNext"], playing
+            assert playing["canSeek"] and playing["timeline"]["end"] == 180, playing
+            assert playing["timeline"]["position"] == 75, playing
+            assert "reason" not in native.call(9, hwnd, 7, browser.pid)
+            assert page_received("Lummix-position-90000"), "Spotify progress slider did not seek forward"
+            assert "reason" not in native.call(9, hwnd, 6, browser.pid)
+            assert page_received("Lummix-position-75000"), "Spotify progress slider did not seek back"
+            assert "reason" not in native.call(9, hwnd, 4, browser.pid)
+            assert page_received("Lummix-next"), "Next button did not receive Invoke"
+            assert "reason" not in native.call(9, hwnd, 3, browser.pid)
+            assert page_received("Lummix-previous"), "Previous button did not receive Invoke"
     finally:
         phase("close Chromium")
         if hwnd and win32gui.IsWindow(hwnd):

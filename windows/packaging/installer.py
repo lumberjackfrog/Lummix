@@ -1,4 +1,5 @@
 """Build a current-user Windows Installer package from the exact qualified portable ZIP."""
+import ctypes
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -18,10 +19,26 @@ def guid(text):
 def ident(prefix,rel):
     return prefix+sha256(rel.encode("utf8")).hexdigest()[:28]
 
+def file_version(path):
+    """Read PE version resources in the same format used by Windows Installer."""
+    if path.suffix.lower() not in {".exe", ".dll"}:
+        return None, None
+    version = ctypes.create_unicode_buffer(64)
+    language = ctypes.create_unicode_buffer(1024)
+    vlen, llen = ctypes.c_ulong(len(version)), ctypes.c_ulong(len(language))
+    result = ctypes.windll.msi.MsiGetFileVersionW(
+        str(path), version, ctypes.byref(vlen), language, ctypes.byref(llen)
+    )
+    if result == 1006:  # ERROR_FILE_INVALID: no VERSIONINFO resource.
+        return None, None
+    if result:
+        raise OSError(result, f"Cannot read Windows file version for {path.name}")
+    return version.value or None, language.value or None
+
 def main(archive, target):
     release=sha256(archive.read_bytes()).hexdigest()
     target.parent.mkdir(parents=True,exist_ok=True)
-    product=guid("release/"+VERSION+"/"+release)
+    product=guid("release/v2/"+VERSION+"/"+release)
     db=msilib.init_database(str(target),schema,"Lummix",product,VERSION,"Lummix")
     info=db.GetSummaryInformation(4)
     info.SetProperty(msilib.PID_PAGECOUNT,500)
@@ -30,7 +47,8 @@ def main(archive, target):
     info.SetProperty(msilib.PID_APPNAME,"Lummix Windows package builder");info.Persist()
     def add(table,rows):msilib.add_data(db,table,rows)
     add("Property",[("UpgradeCode","{"+str(FAMILY).upper()+"}"),("SecureCustomProperties","LUMMIX_OLD;LUMMIX_NEW"),
-                    ("ARPNOMODIFY","1"),("ARPPRODUCTICON","LummixIcon")])
+                    ("ARPNOMODIFY","1"),("ARPPRODUCTICON","LummixIcon"),
+                    ("REINSTALLMODE","emus")])
     add("Upgrade",[("{"+str(FAMILY).upper()+"}",None,VERSION,None,512,None,"LUMMIX_OLD"),
                    ("{"+str(FAMILY).upper()+"}",VERSION,None,None,2,None,"LUMMIX_NEW")])
     add("LaunchCondition",[("Installed OR NOT LUMMIX_NEW","A newer Lummix is installed. Open it from Start."),
@@ -59,7 +77,8 @@ def main(archive, target):
             number,_=cab.append(str(path),path.name,file_id)
             add("Component",[(component,guid("files/"+VERSION+"/"+rel),parent,256,None,file_id)])
             add("FeatureComponents",[("Studio",component)])
-            add("File",[(file_id,component,path.name,path.stat().st_size,None,None,512,number)])
+            version,language=file_version(path)
+            add("File",[(file_id,component,path.name,path.stat().st_size,version,language,512,number)])
             if rel=="Lummix.exe":exe_id=file_id
         assert exe_id
         cab.commit(db)
@@ -79,22 +98,26 @@ def main(archive, target):
     add("RemoveFile",[("RemoveMenu","ShortcutComponent",None,"SHORTCUTDIR",2),
                       ("RemoveCachedMSI","ShortcutComponent","Lummix.msi","ProductCache",2),
                       ("RemoveEmptyCache","ShortcutComponent",None,"ProductCache",2)])
-    add("CustomAction",[("LaunchStudio",210,exe_id,None),
-                        # Run as the installing user after files land, inside the MSI transaction.
-                        ("RefreshStartup",18 | 1024,exe_id,"refresh-startup"),
-                        ("RemoveWristAddon",82,exe_id,"remove-addon")])
+    # A retained executable can be runnable even when MSI has no file-copy action for it.
+    app='"[VERSIONDIR]Lummix.exe"'
+    add("CustomAction",[("LaunchStudio",34 | 64 | 128,"VERSIONDIR",app),
+                        ("RefreshStartup",34 | 1024,"VERSIONDIR",app+" refresh-startup"),
+                        ("RemoveWristAddon",34 | 64,"VERSIONDIR",app+" remove-addon")])
     actions = {"AppSearch","FindRelatedProducts","LaunchConditions","CostInitialize","FileCost","CostFinalize",
                "InstallValidate","InstallInitialize","ProcessComponents","UnpublishFeatures","RemoveShortcuts",
                "RemoveRegistryValues","RemoveFiles","RemoveFolders","CreateFolders","InstallFiles",
                "CreateShortcuts","WriteRegistryValues","RegisterUser","RegisterProduct","PublishFeatures",
                "PublishProduct","InstallFinalize"}
-    add("InstallExecuteSequence", [(name,cond,n) for name,cond,n in sequence.InstallExecuteSequence if name in actions]+
+    # Discover related products before checking the newer-version launch condition.
+    def ordered(rows):
+        return [(name,cond,250 if name=="LaunchConditions" else n) for name,cond,n in rows]
+    add("InstallExecuteSequence", ordered([(name,cond,n) for name,cond,n in sequence.InstallExecuteSequence if name in actions])+
         [("RemoveExistingProducts","LUMMIX_OLD",1501),
          ("RemoveWristAddon",'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE',3100),
          ("RefreshStartup","NOT Installed AND NOT REMOVE",6550),
          ("LaunchStudio",'NOT Installed AND NOT REMOVE AND UILevel >= 3 AND NOT LUMMIX_NO_LAUNCH',6700)])
-    add("InstallUISequence",[(name,cond,n) for name,cond,n in sequence.InstallUISequence if name in
-                            {"AppSearch","FindRelatedProducts","LaunchConditions","CostInitialize","FileCost","CostFinalize","ExecuteAction"}])
+    add("InstallUISequence",ordered([(name,cond,n) for name,cond,n in sequence.InstallUISequence if name in
+                            {"AppSearch","FindRelatedProducts","LaunchConditions","CostInitialize","FileCost","CostFinalize","ExecuteAction"}]))
     db.Commit()
     del info
     db.Close()

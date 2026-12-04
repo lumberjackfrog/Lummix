@@ -167,7 +167,16 @@ pub struct Capture {
     engine: Engine,
 }
 pub fn open(engine: &Engine, pid: u32, created: f64) -> Result<Capture> {
-    if pid == 0 || !created.is_finite() {
+    open_checked(engine, pid, |ticks| created.is_finite() &&
+        ((ticks as f64 / 10_000_000.0 - 11_644_473_600.0) - created).abs() <= 0.001)
+}
+
+pub(crate) fn open_browser(engine: &Engine, pid: u32, created: u64) -> Result<Capture> {
+    open_checked(engine, pid, |ticks| ticks == created)
+}
+
+fn open_checked(engine: &Engine, pid: u32, matches_creation: impl FnOnce(u64) -> bool) -> Result<Capture> {
+    if pid == 0 {
         return Err(Error::from_hresult(E_FAIL));
     }
     let process = owned(unsafe {
@@ -187,7 +196,7 @@ pub fn open(engine: &Engine, pid: u32, created: f64) -> Result<Capture> {
         GetProcessTimes(raw(&process), &mut t, &mut end, &mut kernel, &mut user)?;
     }
     let ticks = ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
-    if ((ticks as f64 / 10_000_000.0 - 11_644_473_600.0) - created).abs() > 0.001 {
+    if !matches_creation(ticks) {
         return Err(Error::from_hresult(E_FAIL));
     }
     let signal = Arc::new(event(true)?);

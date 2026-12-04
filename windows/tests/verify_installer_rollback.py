@@ -17,12 +17,12 @@ sys.path.insert(0, str(WINDOWS / "packaging"))
 import installer
 
 
-def package(folder, version, executable):
-    archive = folder / f"{version}.zip"
+def package(folder, version, executable, label=None):
+    archive = folder / f"{label or version}.zip"
     with zipfile.ZipFile(archive, "w") as files:
         files.writestr("Lummix/Lummix.exe", executable)
         files.write(WINDOWS / "packaging/Lummix.ico", "Lummix/_internal/Lummix.ico")
-    target = folder / f"{version}.msi"
+    target = folder / f"{label or version}.msi"
     with patch.object(installer, "VERSION", version):
         product = installer.main(archive, target)
     return target, product
@@ -51,24 +51,29 @@ def main():
         if expected == 1603:
             assert "RefreshStartup" in log.read_text(encoding="utf-16")
 
-    def check_working(version, product):
+    def check_working(version, product, message="Lummix rollback fixture"):
         executable = programs / version / "Lummix.exe"
         assert state(product) == 5 and executable.is_file()
         for link in links:
             assert link.is_file() and Path(shortcuts.CreateShortcut(str(link)).TargetPath) == executable
-        assert subprocess.check_output([str(executable)], text=True, timeout=10).strip() == "Lummix rollback fixture"
+        assert subprocess.check_output([str(executable)], text=True, timeout=10).strip() == message
 
     with tempfile.TemporaryDirectory() as name, patch.object(installer, "FAMILY", uuid.uuid4()):
         folder = Path(name)
         # The two valid packages have a launchable fixture. The broken package fails at process creation.
         source = folder / "Fixture.cs"
-        source.write_text('class Fixture { static void Main() { System.Console.WriteLine("Lummix rollback fixture"); } }')
+        code = ('[assembly: System.Reflection.AssemblyFileVersion("1.0.9.0")]\n'
+                'class Fixture { static void Main() { System.Console.WriteLine("Lummix rollback fixture"); } }')
+        source.write_text(code)
         binary = folder / "Fixture.exe"
         csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
         subprocess.run([str(csc), "/nologo", f"/out:{binary}", str(source)], check=True, timeout=30)
         baseline, old_id = package(folder, "7.8.0", binary.read_bytes())
         broken, bad_id = package(folder, "7.8.1", b"Unlaunchable MSI test fixture")
         healthy, good_id = package(folder, "7.8.2", binary.read_bytes())
+        source.write_text(code.replace("Lummix rollback fixture", "Lummix updated fixture"))
+        subprocess.run([str(csc), "/nologo", f"/out:{binary}", str(source)], check=True, timeout=30)
+        updated, updated_id = package(folder, "7.8.2", binary.read_bytes(), label="same-version")
         try:
             install("/i", broken, "fresh-failure", 1603)
             assert state(bad_id) < 1 and not (programs / "7.8.1").exists()
@@ -81,12 +86,15 @@ def main():
             install("/i", healthy, "retry")
             check_working("7.8.2", good_id)
             assert state(old_id) < 1 and not (programs / "7.8.0").exists()
+            install("/i", updated, "same-version-upgrade")
+            check_working("7.8.2", updated_id, "Lummix updated fixture")
+            assert state(good_id) < 1
         finally:
-            for product in (old_id, bad_id, good_id):
+            for product in (old_id, bad_id, good_id, updated_id):
                 if state(product) > 0:
                     install("/x", product, f"remove-{product}")
         assert not any(link.exists() for link in links)
-        print("Failed fresh install cleaned up. Failed upgrade restored both launchers. Successful retry upgraded both.")
+        print("Verified rollback, a successful upgrade, and a replacement at the same file version.")
 
 
 if __name__ == "__main__":

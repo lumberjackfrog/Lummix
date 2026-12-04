@@ -1,7 +1,7 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::env;
 use std::ffi::{c_void, OsString};
-use std::io;
+use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -21,6 +21,7 @@ use crate::{
 const GEOMETRY: [&str; 4] = ["x", "y", "width", "height"];
 
 struct App {
+    media_input: RefCell<Option<std::process::ChildStdin>>,
     executable: PathBuf,
     profile: PathBuf,
     version: &'static str,
@@ -65,6 +66,28 @@ fn app(operation: impl FnOnce(&App) -> i32) -> i32 {
     })
 }
 
+// Only native WebView callbacks can reach the private stdin of the helper spawned by this window.
+fn send_web_frame(value: Value) {
+    app(|owner| {
+        let Ok(mut slot) = owner.media_input.try_borrow_mut() else { return 0; };
+        if let Some(pipe) = slot.as_mut() {
+            let mut bytes = value.to_string().into_bytes();
+            bytes.push(b'\n');
+            if pipe.write_all(&bytes).is_err() { slot.take(); }
+        }
+        0
+    });
+}
+
+pub(crate) fn web_audio_target(pid: Option<u32>) {
+    send_web_frame(json!({"browser":pid}));
+}
+
+pub(crate) fn web_audio_metadata(title: &str, artist: &str, playing: bool) {
+    let bounded = |value: &str| value.chars().filter(|c| !c.is_control()).take(256).collect::<String>();
+    send_web_frame(json!({"title":bounded(title),"artist":bounded(artist),"playing":playing}));
+}
+
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
@@ -95,9 +118,6 @@ fn open_item(address: &[u16]) -> bool {
 }
 
 fn external_allowed(address: &str) -> bool {
-    if address == "spotify:" {
-        return true;
-    }
     let Some(address) = address.strip_prefix("https://") else {
         return false;
     };
@@ -107,11 +127,13 @@ fn external_allowed(address: &str) -> bool {
     {
         return false;
     }
+    if address == "support.discord.com/hc/en-us/articles/360000167212-Discord-Spotify-Connection" {
+        return true;
+    }
     let authority = address.split(['/', '?', '#']).next().unwrap_or_default();
     [
         "vb-audio.com",
         "www.vb-audio.com",
-        "www.spotify.com",
         "open.spotify.com",
     ]
     .iter()
@@ -209,7 +231,7 @@ impl App {
     }
 
     fn command(&self, source: &str, message: &str) -> i32 {
-        if !source.starts_with(webview::ORIGIN) {
+        if !webview::window_document(source) {
             return 0;
         }
         let command = text_wide(message);
@@ -220,12 +242,6 @@ impl App {
             return handled;
         }
         match message {
-            "spotify-setup" | "spotify-setup-state" if !self.jobs.stopping() => {
-                if message == "spotify-setup" {
-                    self.jobs.spotify_begin();
-                }
-                self.post(self.jobs.spotify_state());
-            }
             "update-state" | "update-check" | "update-download" | "update-install"
                 if !self.jobs.stopping() =>
             {
@@ -276,9 +292,6 @@ extern "C" fn desktop_event(event: u32, data: *const u8, length: usize) -> i32 {
                     app.post(state);
                 }
             }
-            desktop::SPOTIFY if app.source().as_deref() == Some(webview::APP_DOCUMENT) => {
-                app.post(app.jobs.spotify_state());
-            }
             desktop::WINDOW_FAILED => app.log("window_failed"),
             _ => {}
         }
@@ -315,6 +328,16 @@ extern "C" fn web_event(event: u32, source: *const u16, value: *const u16, detai
             webview::KEY => {
                 return unsafe { desktop::lummix_desktop_accelerator(app.desktop.get(), detail) }
             }
+            webview::PLAYER_SLEEP => match detail {
+                0 => app.log("web_player_pause_confirmed"),
+                1 => app.log("web_player_suspended"),
+                2 => app.log("web_player_resumed"),
+                reason => {
+                    if let Some(event) = diagnostics::web_sleep_blocker(reason) {
+                        app.log(event);
+                    }
+                }
+            },
             _ => {}
         }
         0
@@ -349,7 +372,7 @@ fn launch(executable: &Path, data: &Path) -> Result<(), String> {
     let build = diagnostics::windows_build();
     lifecycle::lummix_host_dpi();
     let result = (|| {
-        let _runtime =
+        let mut runtime =
             match lifecycle::prepare(executable.to_owned(), assets.clone(), build >= 20348) {
                 Ok(runtime) => runtime,
                 Err(1) => return Ok(()),
@@ -357,6 +380,7 @@ fn launch(executable: &Path, data: &Path) -> Result<(), String> {
             };
         let _addon = setup_runtime::start_addon(data).ok().flatten();
         let app = App {
+            media_input: RefCell::new(runtime.take_media_input()),
             executable: executable.to_owned(),
             profile: profile.clone(),
             version,
@@ -473,7 +497,7 @@ pub(crate) fn entry(executable: &Path, args: &[OsString]) -> Result<(), String> 
     match (mode, args) {
         ("launch", []) => return launch(executable, &data),
         ("--resume-setup", []) => {
-            if setup_runtime::resume_login(executable, &data) {
+            if setup_runtime::resume_login(executable) {
                 launch(executable, &data)?;
             }
             return Ok(());
@@ -537,18 +561,22 @@ mod tests {
     #[test]
     fn native_popup_policy_matches_only_expected_product_destinations() {
         for allowed in [
-            "spotify:",
-            "https://www.spotify.com/download/windows/",
             "https://vb-audio.com/Cable/",
+            "https://support.discord.com/hc/en-us/articles/360000167212-Discord-Spotify-Connection",
             "https://open.spotify.com/track/example",
         ] {
             assert!(external_allowed(allowed));
         }
         for denied in [
             "file:///C:/ProgramData/setup.exe",
+            "spotify:",
+            "https://www.spotify.com/download/windows/",
             "http://www.spotify.com/",
             "https://www.spotify.com.example.org/",
             "https://www.spotify.com@other.example/",
+            "https://discord.com/developers/applications/other",
+            "https://discord.com/developers/applications",
+            "https://support.discord.com/hc/en-us/articles/unrelated",
             "https://www.spotify.com\\@other.example/",
         ] {
             assert!(!external_allowed(denied));

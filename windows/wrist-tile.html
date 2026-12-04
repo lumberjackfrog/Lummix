@@ -109,8 +109,8 @@ button,button *,button::before,button::after{animation:none!important;transition
 .lum-wrist-pulse {
   position:absolute;inset:0;border-radius:inherit;z-index:3;pointer-events:none;opacity:0;
   box-shadow:inset 0 0 0 2px var(--lum-control-accent,var(--theme-accent)),
-             inset 0 0 16px color-mix(in srgb,var(--lum-control-accent,var(--theme-accent)) 56%,transparent);
-  transition:opacity 560ms ease-out!important;
+             inset 0 0 19px 2px color-mix(in srgb,var(--lum-control-accent,var(--theme-accent)) 72%,transparent);
+  transition:opacity 55ms linear!important;
 }
 @media(prefers-reduced-motion:reduce){.lum-wrist-pulse{display:none;}}
 </style>
@@ -118,6 +118,6 @@ button,button *,button::before,button::after{animation:none!important;transition
  <span class="lum-wrist-pulse" aria-hidden="true"></span>
  <button type="button" id="lum-ref-mute" aria-label="Mute microphone" title="Mute microphone" aria-pressed="false" disabled><span class="material-icons" mIcon="mic" aria-hidden="true"></span></button>
  <button type="button" id="lum-ref-music" aria-label="Mute personal Spotify playback" title="Mute personal Spotify playback" aria-pressed="false" disabled><span class="bi bi-music-note-beamed" aria-hidden="true"></span></button>
- <label class="lum-volume" title="Lummix music output gain"><input type="range" id="lum-personal-level" aria-label="Music output gain" aria-orientation="vertical" min="0" max="200" value="100"><output id="lum-volume-value" for="lum-personal-level">100%</output></label>
+ <label class="lum-volume" title="Spotify Web volume is available on the installed wrist"><input type="range" id="lum-personal-level" aria-label="Spotify Web volume" aria-valuetext="Unavailable in the appearance preview" aria-orientation="vertical" min="0" max="100" value="0" disabled><output id="lum-volume-value" for="lum-personal-level">—</output></label>
 </div>
 <style>.media-widget-button:disabled {opacity:.36;cursor:default;pointer-events:none;}</style>

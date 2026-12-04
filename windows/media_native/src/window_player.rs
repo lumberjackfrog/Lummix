@@ -1,6 +1,6 @@
 use super::artwork::item_url;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::{SystemTime, UNIX_EPOCH}};
 use windows::{
     core::{Result, BSTR, VARIANT},
     Win32::{
@@ -9,10 +9,11 @@ use windows::{
         UI::{
             Accessibility::{
                 CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement,
-                IUIAutomationInvokePattern, TreeScope, TreeScope_Children, TreeScope_Descendants,
-                UIA_AriaRolePropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
-                UIA_GroupControlTypeId, UIA_HyperlinkControlTypeId, UIA_InvokePatternId,
-                UIA_NamePropertyId, UIA_SliderControlTypeId, UIA_ValueValuePropertyId,
+                IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, TreeScope,
+                TreeScope_Children, TreeScope_Descendants, UIA_AriaRolePropertyId,
+                UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_GroupControlTypeId,
+                UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_NamePropertyId,
+                UIA_RangeValuePatternId, UIA_SliderControlTypeId, UIA_ValueValuePropertyId,
                 UIA_CONTROLTYPE_ID,
             },
             WindowsAndMessaging::{
@@ -115,8 +116,8 @@ fn button_action(name: &str) -> Option<u32> {
     match name.trim().to_lowercase().as_str() {
         "play" | "reproducir" => Some(1),
         "pause" | "pausar" => Some(2),
-        "previous" | "anterior" => Some(3),
-        "next" | "siguiente" => Some(4),
+        "previous" | "previous track" | "anterior" => Some(3),
+        "next" | "next track" | "siguiente" => Some(4),
         _ => None,
     }
 }
@@ -179,7 +180,70 @@ pub(super) fn window_title(handle: u64, pid: u32) -> Value {
     json!("")
 }
 
+unsafe fn progress(
+    ui: &IUIAutomation,
+    group: &IUIAutomationElement,
+) -> Result<Option<(IUIAutomationRangeValuePattern, Value)>> {
+    // Only search the verified player group, excluding the separate volume control.
+    let mut found = None;
+    for slider in controls(ui, group, TreeScope_Descendants, UIA_SliderControlTypeId)? {
+        let name = slider.CurrentName()?.to_string().trim().to_lowercase();
+        if !matches!(
+            name.as_str(),
+            "change progress"
+                | "playback position"
+                | "cambiar progreso"
+                | "posición de reproducción"
+        ) {
+            continue;
+        }
+        if found.is_some() {
+            return Ok(None);
+        }
+        let Ok(pattern) =
+            slider.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
+        else {
+            continue;
+        };
+        let start = pattern.CurrentMinimum()?;
+        let end = pattern.CurrentMaximum()?;
+        let position = pattern.CurrentValue()?;
+        let sampled = SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|time| time.as_secs_f64());
+        // Spotify's progress control uses milliseconds. A normalized range
+        // cannot establish song duration and is unsuitable for absolute seek.
+        if ![start, end, position].iter().all(|value| value.is_finite())
+            || start != 0.0
+            || end < 1_000.0
+            || position < start
+            || position > end
+        {
+            continue;
+        }
+        let writable =
+            slider.CurrentIsEnabled()?.as_bool() && !pattern.CurrentIsReadOnly()?.as_bool();
+        let timeline = json!({"start":0.0, "end":end/1000.0, "position":position/1000.0,
+            "rate":1.0, "sampledAt":sampled, "minSeek":writable.then_some(0.0), "maxSeek":writable.then_some(end/1000.0)});
+        found = Some((pattern, timeline));
+    }
+    Ok(found)
+}
+
 pub fn transport(handle: u64, pid: u32, action: u32) -> Result<Value> {
+    let track = if matches!(action, 6 | 7) {
+        apply(handle, pid, 0, None, &Value::Null)?["trackKey"].clone()
+    } else {
+        Value::Null
+    };
+    apply(handle, pid, action, None, &track)
+}
+
+pub(super) fn apply(
+    handle: u64,
+    pid: u32,
+    action: u32,
+    absolute: Option<f64>,
+    expected: &Value,
+) -> Result<Value> {
     let hwnd = HWND(handle as usize as *mut _);
     unsafe {
         if !verified_owner(hwnd, pid) {
@@ -196,7 +260,7 @@ pub fn transport(handle: u64, pid: u32, action: u32) -> Result<Value> {
             };
         };
         let mut buttons = HashMap::new();
-        for button in controls(&ui, group, TreeScope_Children, UIA_ButtonControlTypeId)? {
+        for button in controls(&ui, group, TreeScope_Descendants, UIA_ButtonControlTypeId)? {
             let Some(command) = button_action(&button.CurrentName()?.to_string()) else {
                 continue;
             };
@@ -213,33 +277,70 @@ pub fn transport(handle: u64, pid: u32, action: u32) -> Result<Value> {
             }
         }
         let playing = buttons.contains_key(&2);
-        let mut result = if playing == buttons.contains_key(&1) {
-            if action != 0 {
-                return Ok(result_error("no_player_controls"));
+        let known_playback = playing != buttons.contains_key(&1);
+        let mut result = json!({
+            "playing": playing,
+            "canPlay": known_playback && !playing,
+            "canPause": known_playback && playing,
+            "canPrevious": buttons.contains_key(&3), "canNext": buttons.contains_key(&4)
+        });
+        if action == 0 || action >= 6 || (matches!(action, 3 | 4) && !expected.is_null()) {
+            if let Ok(Some(metadata)) = ui
+                .ControlViewWalker()
+                .and_then(|walker| walker.GetParentElement(group))
+                .and_then(|bar| now_playing(&ui, &bar))
+            {
+                result
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(metadata.as_object().unwrap().clone());
             }
-            json!({})
-        } else {
-            json!({"playing": playing, "canPlay": !playing, "canPause": playing,
-                "canPrevious": buttons.contains_key(&3), "canNext": buttons.contains_key(&4)})
-        };
-        if action != 0 {
-            if let Some(button) = buttons.get(&action) {
-                if !verified_owner(hwnd, pid) {
-                    return Ok(result_error("selection_changed"));
+            let title = window_title(handle, pid);
+            let item = &result["itemUrl"];
+            let track = if item.is_string() {
+                item.clone()
+            } else if title.as_str().is_some_and(|title| title.contains(" - ")) {
+                title
+            } else {
+                Value::Null
+            };
+            if action != 0 && (track.is_null() || track != *expected || !verified_owner(hwnd, pid))
+            {
+                return Ok(result_error("selection_changed"));
+            }
+            result["trackKey"] = track.clone();
+            let progress = if action == 0 || action >= 6 {
+                progress(&ui, group).ok().flatten()
+            } else {
+                None
+            };
+            if let Some((slider, timeline)) = progress {
+                if action >= 6 {
+                    let direction = if action == 6 { -1 } else { 1 };
+                    let Some(position) =
+                        super::player::seek_seconds(&timeline, direction, absolute)
+                    else {
+                        return Ok(result_error("control_disabled"));
+                    };
+                    slider.SetValue((position * 1000.0).round())?;
+                    return Ok(json!({}));
                 }
-                button.Invoke()?;
-            } else if !((action == 1 && playing) || (action == 2 && !playing)) {
+                result["canSeek"] = json!(!track.is_null() && !timeline["minSeek"].is_null());
+                result["timeline"] = timeline;
+            } else if action >= 6 {
                 return Ok(result_error("control_disabled"));
             }
-        } else if let Ok(Some(metadata)) = ui
-            .ControlViewWalker()
-            .and_then(|walker| walker.GetParentElement(group))
-            .and_then(|bar| now_playing(&ui, &bar))
-        {
-            result
-                .as_object_mut()
-                .unwrap()
-                .extend(metadata.as_object().unwrap().clone());
+        }
+        if action == 0 {
+            return Ok(result);
+        }
+        if let Some(button) = buttons.get(&action) {
+            if !verified_owner(hwnd, pid) {
+                return Ok(result_error("selection_changed"));
+            }
+            button.Invoke()?;
+        } else if !(known_playback && ((action == 1 && playing) || (action == 2 && !playing))) {
+            return Ok(result_error("control_disabled"));
         }
         Ok(result)
     }

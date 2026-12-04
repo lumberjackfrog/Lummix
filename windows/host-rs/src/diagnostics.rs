@@ -9,6 +9,23 @@ const LIMIT: u64 = 64 * 1024;
 const LOG: &str = "lummix.log";
 const PREVIOUS: &str = "lummix.previous.log";
 
+// Only these fixed probe outcomes can enter the optional web player diagnostic.
+const WEB_SLEEP_BLOCKERS: [&str; 9] = [
+    "web_sleep_wait_document",
+    "web_sleep_wait_transport",
+    "web_sleep_wait_title",
+    "web_sleep_wait_timeline",
+    "web_sleep_wait_overlay",
+    "web_sleep_wait_ad_or_load",
+    "web_sleep_wait_media",
+    "web_sleep_wait_buffer",
+    "web_sleep_deferred_by_runtime",
+];
+
+pub(crate) fn web_sleep_blocker(code: u32) -> Option<&'static str> {
+    WEB_SLEEP_BLOCKERS.get(code.checked_sub(10)? as usize).copied()
+}
+
 #[repr(C)]
 #[derive(Default)]
 struct SystemTime {
@@ -90,6 +107,9 @@ fn valid_event(event: &str) -> bool {
             | "studio_failed"
             | "wrist_failed"
             | "spotify_failed"
+            | "web_player_pause_confirmed"
+            | "web_player_suspended"
+            | "web_player_resumed"
             | "window_failed"
             | "spotify_setup_failed"
             | "update_available"
@@ -101,7 +121,7 @@ fn valid_event(event: &str) -> bool {
             | "update_launched"
             | "update_blocked"
             | "audio_status_unavailable"
-    )
+    ) || WEB_SLEEP_BLOCKERS.contains(&event)
 }
 
 fn valid_snapshot(mix: &str, cable: &str, spotify: &str) -> bool {
@@ -117,6 +137,8 @@ fn valid_snapshot(mix: &str, cable: &str, spotify: &str) -> bool {
                 | "unavailable"
                 | "receiving"
                 | "waiting_audio"
+                | "web_unavailable"
+                | "personal_only"
                 | "ambiguous"
                 | "unknown"
         )

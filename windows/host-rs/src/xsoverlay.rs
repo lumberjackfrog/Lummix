@@ -32,6 +32,22 @@ const REQUIRED_LAYOUT: [&[u8]; 3] = [
     b"./_Shared/js/uiComponents.js",
     b"./_Shared/js/toolbar.js",
 ];
+const MODULAR_LAYOUT: [&[u8]; 3] = [
+    b"uiContainer",
+    b"../Shared/js/uiComponents.js",
+    b"./js/toolbar.js",
+];
+const WRIST_PATHS: [&str; 2] = ["UserInterface/Default/Toolbars/Wrist.html", "_UI/Default/Wrist.html"];
+
+fn find_wrist(root: &Path) -> Result<Option<&'static str>, Problem> {
+    for path in WRIST_PATHS {
+        if guard_path(&root.join(path), false)? { return Ok(Some(path)); }
+    }
+    Ok(None)
+}
+pub(crate) fn wrist_relative(root: &Path) -> Option<&'static str> {
+    find_wrist(root).ok().flatten()
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -75,9 +91,8 @@ fn inspect_layout(wrist: &[u8]) -> Result<Layout, u32> {
         layout.insert = insert;
         layout.compatible = u32::from(
             closing_tags.next().is_none()
-                && REQUIRED_LAYOUT
-                    .iter()
-                    .all(|marker| matches(stock, marker).next().is_some()),
+                && [REQUIRED_LAYOUT, MODULAR_LAYOUT].iter().any(|layout|
+                    layout.iter().all(|marker| matches(stock, marker).next().is_some())),
         );
     }
     Ok(layout)
@@ -330,7 +345,7 @@ const STOCK_MANIFEST: &[u8] = br#"{
 }
 "#;
 
-enum Problem {
+pub(crate) enum Problem {
     Conflict(&'static str),
     Io(io::Error),
 }
@@ -342,7 +357,7 @@ impl From<io::Error> for Problem {
 }
 
 #[derive(Debug)]
-struct Directory(HANDLE);
+pub(crate) struct Directory(HANDLE);
 
 impl Drop for Directory {
     fn drop(&mut self) {
@@ -397,7 +412,7 @@ fn regular(path: &Path, directory: bool) -> Result<bool, Problem> {
     }
 }
 
-fn guard_path(path: &Path, directory: bool) -> Result<bool, Problem> {
+pub(crate) fn guard_path(path: &Path, directory: bool) -> Result<bool, Problem> {
     if !path.is_absolute()
         || path
             .components()
@@ -417,7 +432,7 @@ fn guard_path(path: &Path, directory: bool) -> Result<bool, Problem> {
     regular(path, directory)
 }
 
-fn read(path: &Path) -> Result<Option<Vec<u8>>, Problem> {
+pub(crate) fn read(path: &Path) -> Result<Option<Vec<u8>>, Problem> {
     if !guard_path(path, false)? {
         return Ok(None);
     }
@@ -437,7 +452,7 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, Problem> {
     Ok(Some(bytes))
 }
 
-fn sha(data: &[u8]) -> io::Result<String> {
+pub(crate) fn sha(data: &[u8]) -> io::Result<String> {
     let mut digest = [0u8; 32];
     let result = unsafe {
         BCryptHash(
@@ -461,7 +476,35 @@ fn optional_sha(bytes: Option<&[u8]>) -> io::Result<Option<String>> {
 }
 
 type InstallFiles = [Vec<u8>; 3];
-fn assets(root: &Path) -> Result<(InstallFiles, Vec<u8>), Problem> {
+const WRIST_KEY_PREFIX: &[u8] = b"\n<script data-lummix-wrist=\"";
+
+fn wrist_key(block: &[u8]) -> Option<&str> {
+    let rest = block.strip_prefix(BEGIN)?.strip_prefix(WRIST_KEY_PREFIX)?;
+    let key = rest.get(..43)?;
+    if !rest.get(43..)?.starts_with(b"\">\n")
+        || !key.iter().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return None;
+    }
+    std::str::from_utf8(key).ok()
+}
+
+fn installed_wrist_key(root: &Path) -> Option<String> {
+    let wrist = read(&root.join(find_wrist(root).ok()??)).ok()??;
+    let layout = inspect_layout(&wrist).ok()?;
+    let block = wrist.get(layout.start..layout.end)?;
+    let key = wrist_key(block)?;
+    let receipt = read(&root.join(NAME).join(MANAGED[0])).ok()??;
+    let receipt: Value = serde_json::from_slice(&receipt).ok()?;
+    (layout.compatible == 1 && receipt["owner"] == NAME && receipt["format"] == 1
+        && receipt["block"] == sha(block).ok()?).then(|| key.to_owned())
+}
+
+pub(crate) fn owns_wrist_key(key: &str) -> bool {
+    key.len() == 43 && discover().and_then(|root| installed_wrist_key(&root)).as_deref() == Some(key)
+}
+
+fn assets(root: &Path, installed: Option<&[u8]>) -> Result<(InstallFiles, Vec<u8>), Problem> {
     let unavailable = || io::Error::other("Missing or invalid bundled XSOverlay payload");
     let script = read(&root.join("xsoverlay-live.js"))?.ok_or_else(unavailable)?;
     let icon = read(&root.join("xsoverlay-icon.png"))?.ok_or_else(unavailable)?;
@@ -473,7 +516,9 @@ fn assets(root: &Path) -> Result<(InstallFiles, Vec<u8>), Problem> {
     {
         return Err(unavailable().into());
     }
-    let block = [BEGIN, b"\n<script>\n", &script, b"\n</script>\n", END].concat();
+    let key = installed.and_then(wrist_key).map(str::to_owned)
+        .or_else(crate::private_http::token).ok_or_else(unavailable)?;
+    let block = [BEGIN, WRIST_KEY_PREFIX, key.as_bytes(), b"\">\n", &script, b"\n</script>\n", END].concat();
     // Keep the legacy sorted-key JSON bytes, including separators and final newline.
     let receipt = format!(
         r#"{{"block": "{}", "files": {{"app.json": "{}", "icon.png": "{}"}}, "format": 1, "owner": "Lummix"}}"#,
@@ -524,15 +569,14 @@ fn inspect(root: &Path, data: &Path) -> Result<State, Problem> {
         ));
     }
     let root = root.canonicalize()?;
-    let ui = root.join("_UI");
-    let default = ui.join("Default");
-    if !guard_path(&ui, true)? || !guard_path(&default, true)? {
+    let Some(relative) = find_wrist(&root)? else {
         return Ok(State::only(
             "unsupported",
             "This XSOverlay installation has no supported wrist layout.",
         ));
-    }
-    let wrist_path = default.join("Wrist.html");
+    };
+    let wrist_path = root.join(relative);
+    let default = wrist_path.parent().unwrap().to_path_buf();
     let Some(wrist) = read(&wrist_path)? else {
         return Ok(State::only(
             "unsupported",
@@ -548,7 +592,7 @@ fn inspect(root: &Path, data: &Path) -> Result<State, Problem> {
     })?;
     let clean = [&wrist[..layout.start], &wrist[layout.end..]].concat();
     let installed = (layout.end != 0).then(|| &wrist[layout.start..layout.end]);
-    let (files, block) = assets(data)?;
+    let (files, block) = assets(data, installed)?;
     let appdir = root.join(NAME);
     let directory = guard_path(&appdir, true)?;
     let paths = [
@@ -664,7 +708,7 @@ fn atomic_replace(path: &Path, data: Option<&[u8]>) -> Result<(), Problem> {
     Ok(())
 }
 
-fn stable_directories(path: &Path) -> Result<Vec<Directory>, Problem> {
+pub(crate) fn stable_directories(path: &Path) -> Result<Vec<Directory>, Problem> {
     let dirs = path
         .ancestors()
         .filter(|path| !path.as_os_str().is_empty())
@@ -836,7 +880,7 @@ pub fn addon(root: Option<&Path>, data: &Path, action: u32) -> Value {
     }
 }
 
-fn steam_path() -> PathBuf {
+pub(crate) fn steam_path() -> PathBuf {
     let default = env::var_os("ProgramFiles(x86)")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("C:/Program Files (x86)"))
@@ -850,7 +894,7 @@ fn steam_path() -> PathBuf {
         .unwrap_or(default)
 }
 
-fn library_paths(steam: &Path) -> Vec<PathBuf> {
+pub(crate) fn library_paths(steam: &Path) -> Vec<PathBuf> {
     static PATHS: OnceLock<regex::Regex> = OnceLock::new();
     let mut libraries = vec![steam.to_path_buf()];
     if let Ok(Some(vdf)) = read(&steam.join("steamapps/libraryfolders.vdf")) {
@@ -883,7 +927,7 @@ fn discover_in(steam: &Path) -> Option<PathBuf> {
                 .join("steamapps/common")
                 .join(product)
                 .join("XSOverlay_Data/StreamingAssets/Plugins/Applications");
-            if !guard_path(&root.join("_UI/Default/Wrist.html"), false).unwrap_or(false) {
+            if wrist_relative(&root).is_none() {
                 continue;
             }
             let proof = read(&root.join(NAME).join(MANAGED[0]))
@@ -985,6 +1029,64 @@ mod native_tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn receipt_bound_wrist_key_upgrades_reuses_and_revokes_on_both_layouts() {
+        for relative in WRIST_PATHS {
+            let tree = TempTree::new();
+            let root = tree.vendor(&tree.0, "XSOverlay_Beta");
+            let wrist = root.join(relative);
+            if relative == WRIST_PATHS[0] {
+                fs::create_dir_all(wrist.parent().unwrap()).unwrap();
+                fs::write(&wrist, b"<body id=uiContainer>../Shared/js/uiComponents.js ./js/toolbar.js</body>").unwrap();
+            }
+            let data = tree.bundled();
+            let stock = fs::read(&wrist).unwrap();
+            let mut previous = inspected(&root, &data).snapshot.unwrap();
+            previous.block = [BEGIN,b"\n<script>\n/* prior release */\n</script>\n",END].concat();
+            let mut receipt: Value = serde_json::from_slice(&previous.files[0]).unwrap();
+            receipt["block"] = Value::from(sha(&previous.block).unwrap());
+            previous.files[0] = serde_json::to_vec(&receipt).unwrap();
+            assert_eq!(apply_snapshot(previous, true, |_,_|{}), APPLIED);
+            assert!(installed_wrist_key(&root).is_none());
+            assert_eq!(addon(Some(&root), &data, 0)["state"], "update");
+            assert_eq!(addon(Some(&root), &data, 1)["state"], "ready");
+            let first = installed_wrist_key(&root).unwrap();
+            assert_eq!(first.len(), 43);
+            fs::write(data.join("xsoverlay-live.js"), b"/* updated */").unwrap();
+            assert_eq!(addon(Some(&root), &data, 1)["state"], "ready");
+            assert_eq!(installed_wrist_key(&root).unwrap(), first);
+            let mut modified = fs::read(&wrist).unwrap();
+            let at = matches(&modified,b"/* updated */").next().unwrap();
+            modified[at+3] = b'X';
+            let original = fs::read(&wrist).unwrap();
+            fs::write(&wrist, modified).unwrap();
+            assert!(installed_wrist_key(&root).is_none());
+            fs::write(&wrist, original).unwrap();
+            assert_eq!(addon(Some(&root), &data, 2)["state"], "installable");
+            assert_eq!(fs::read(&wrist).unwrap(), stock);
+            assert!(installed_wrist_key(&root).is_none());
+        }
+    }
+
+    #[test]
+    fn modular_wrist_install_and_remove_preserve_the_vendor_page() {
+        let tree = TempTree::new();
+        let root = tree.vendor(&tree.0, "XSOverlay_Beta");
+        let modular = root.join(WRIST_PATHS[0]);
+        fs::create_dir_all(modular.parent().unwrap()).unwrap();
+        let stock = b"<head>../Shared/js/uiComponents.js ./js/toolbar.js</head><body id=uiContainer></body>";
+        fs::write(&modular, stock).unwrap();
+        let legacy = root.join(WRIST_PATHS[1]);
+        let old = fs::read(&legacy).unwrap();
+        let data = tree.bundled();
+        assert_eq!(wrist_relative(&root), Some(WRIST_PATHS[0]));
+        assert_eq!(addon(Some(&root), &data, 1)["state"], "ready");
+        assert!(fs::read(&modular).unwrap().windows(BEGIN.len()).any(|s| s == BEGIN));
+        assert_eq!(fs::read(&legacy).unwrap(), old);
+        assert_eq!(addon(Some(&root), &data, 2)["state"], "installable");
+        assert_eq!(fs::read(&modular).unwrap(), stock);
     }
 
     #[test]

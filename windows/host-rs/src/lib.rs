@@ -1,7 +1,11 @@
 #[cfg(windows)]
 mod api_runtime;
 #[cfg(windows)]
+mod cable_evidence;
+#[cfg(windows)]
 mod cable_setup;
+#[cfg(windows)]
+mod vendor_signature;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
@@ -10,6 +14,10 @@ mod desktop_app;
 mod desktop_jobs;
 #[cfg(windows)]
 mod diagnostics;
+#[cfg(windows)]
+mod discord_ipc;
+#[cfg(windows)]
+mod discord_presence;
 #[cfg(windows)]
 mod embedded_studio;
 #[cfg(windows)]
@@ -23,6 +31,8 @@ mod media_http;
 #[cfg(windows)]
 mod mixer_api;
 #[cfg(windows)]
+mod web_audio;
+#[cfg(windows)]
 mod private_http;
 #[cfg(windows)]
 mod profile;
@@ -31,6 +41,7 @@ mod release_feed;
 #[cfg(windows)]
 mod setup_runtime;
 #[cfg(windows)]
+#[cfg_attr(feature = "microsoft-store", path = "sign_in_store.rs")]
 mod sign_in;
 #[cfg(windows)]
 mod studio;
@@ -41,6 +52,8 @@ mod studio_response;
 mod update;
 #[cfg(windows)]
 mod vr_catalog;
+#[cfg(windows)]
+mod vrchat_chatbox;
 #[cfg(windows)]
 mod vr_discovery;
 #[cfg(windows)]
@@ -55,6 +68,8 @@ mod wrist_preview;
 mod xsoverlay;
 #[cfg(windows)]
 mod xsoverlay_http;
+#[cfg(windows)]
+mod ovr_toolkit;
 
 #[cfg(windows)]
 pub fn run() -> Result<(), String> {

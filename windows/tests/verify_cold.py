@@ -87,6 +87,8 @@ def launch(exe, env, cwd, log, expected=True):
 @contextmanager
 def standalone_service(exe, env, cwd, log, mode, port):
     args = [str(exe), mode, "--parent-stdin"]
+    if mode == "spotify":
+        args.append("--desktop-mix")
     with subprocess.Popen(args, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=log,
                           stderr=log, creationflags=subprocess.CREATE_NO_WINDOW) as child:
         try:
@@ -152,7 +154,7 @@ def run():
                     health["protocol"] = version
                     with launch(exe, env, cwd, log, expected=False):
                         assert listeners() == {41838: os.getpid()}
-                caps = MEDIA_CAPABILITIES | {"spotify-smtc-rust-v1"}
+                caps = MEDIA_CAPABILITIES | {"automatic-mix-v1"}
                 health.update(protocol=2, capabilities=sorted(caps))
                 for extra in ([], ["future-feature"]):
                     health["capabilities"] = sorted(caps) + extra

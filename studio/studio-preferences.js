@@ -2,10 +2,12 @@
 (() => {
   const url = 'http://127.0.0.1:41838/mix/preferences';
   const ids = {sounds:'sounds', followTheme:'follow-theme', dark:'dark', companion:'companion',
-    globalPulse:'global-pulse', closeToTray:'close-to-tray', snap:'slider-snapping'};
+    globalPulse:'global-pulse', reducedMotionBeatGlow:'gentle-pulse', closeToTray:'close-to-tray', snap:'slider-snapping', spotifyWebSleep:'spotify-web-sleep',
+    spotifyWebMemorySaver:'spotify-web-memory',spotifyWebBroadcast:'spotify-web-broadcast',spotifyLibraryReturnSeconds:'spotify-web-return'};
   const keys = {sounds:'lum-pref-sounds', followTheme:'lum-pref-follow-theme', dark:'lum-pref-dark',
-    companion:'lum-pref-companion', globalPulse:'lum-pref-global-pulse', snap:'lum-pref-slider-snap',
-    background:'lum-idle-style', image:'lum-idle-image'};
+    companion:'lum-pref-companion', globalPulse:'lum-pref-global-pulse', reducedMotionBeatGlow:'lum-pref-gentle-pulse', snap:'lum-pref-slider-snap',
+    background:'lum-idle-style', image:'lum-idle-image', spotifyWebSleep:'lum-pref-spotify-web-sleep',
+    spotifyWebMemorySaver:'lum-pref-spotify-web-memory'};
   const el = id => document.getElementById(id);
   const report = text => {el('preferences-status').textContent=text; el('preferences-status').hidden=!text;};
   const controls = Object.entries(ids);
@@ -14,7 +16,8 @@
   try {
     const old=JSON.parse(localStorage.getItem(pendingKey)||'{}');
     if(old && typeof old==='object' && !Array.isArray(old)) {
-      pending=Object.fromEntries(Object.entries(old).filter(([key])=>key in keys || key==='closeToTray'));
+      pending=Object.fromEntries(Object.entries(old).filter(([key,value])=>key in keys || key==='closeToTray' ||
+        (key==='spotifyLibraryReturnSeconds' && [0,30,60,120,300].includes(value))));
     }
   } catch {}
   function rememberPending() {
@@ -24,6 +27,21 @@
     } catch {}
   }
   let token = '', queue = Promise.resolve();
+  const source = window.LumSpotifySource;
+  if (typeof pending.spotifyWebSleep === 'boolean') source.setSleep(pending.spotifyWebSleep);
+  if (typeof pending.spotifyWebMemorySaver === 'boolean') source.setMemorySaver(pending.spotifyWebMemorySaver);
+  const chatbox=window.LumChatboxSettings(patch=>{
+    const saveChatbox=async()=>{
+      try { await writePreferences(patch); }
+      catch(error) {
+        try { await request(); } catch { chatbox.disconnect(); }
+        throw error;
+      }
+    };
+    const completion=queue.then(saveChatbox,saveChatbox);
+    queue=completion.catch(()=>{});
+    return completion;
+  });
   const select = (values,names) => Object.fromEntries(names.map(name=>[name,values[name]]));
   let engine;
   const loadEngine = window.LumControls.then(({preferences,appearance})=>{
@@ -50,6 +68,7 @@
       }
       if(data?.type!=='lummix-update') return;
       const choices={
+        store:['','Microsoft Store','Microsoft Store manages updates for this copy.'],
         idle:['check','Check for updates',''], checking:['','Checking…','Checking GitHub.'],
         current:['check','Check for updates','You’re up to date.'],
         available:['download','Download '+data.version,'Version '+data.version+' is available.'],
@@ -83,8 +102,8 @@
       startupStatus.textContent=data.message || '';
       startupStatus.hidden=!data.message;
     });
-    const readStartup=()=>{if(settings.open){native.postMessage('startup-state');native.postMessage('update-state');}};
-    new MutationObserver(readStartup).observe(settings,{attributes:true,attributeFilter:['open']});
+    const readStartup=()=>{if(settings.open && settings.dataset.category==='application'){native.postMessage('startup-state');native.postMessage('update-state');}};
+    document.addEventListener('lummix-settings-category',readStartup);
     top.addEventListener('focus',readStartup);
     startup.addEventListener('change',()=>{
       startup.disabled=true;
@@ -166,7 +185,7 @@
     const values={...saved,...pending};
     for(const [name,id] of controls) {
       if(!(name in values)) continue;
-      if(name==='snap') el(id).value=String(values[name]);
+      if(el(id).tagName==='SELECT') el(id).value=String(values[name]);
       else el(id).checked=values[name];
     }
     try {
@@ -190,14 +209,30 @@
     const data=await result.json();
     if(!data.settings || !data.token) throw Error('invalid settings');
     token=data.token;
+    chatbox.receive(data);
+    source.setSleep(pending.spotifyWebSleep ?? data.settings.spotifyWebSleep);
+    source.setMemorySaver(pending.spotifyWebMemorySaver ?? data.settings.spotifyWebMemorySaver);
+    source.setLibraryReturn(pending.spotifyLibraryReturnSeconds ?? data.settings.spotifyLibraryReturnSeconds ?? 60);
+    el('spotify-web-broadcast').disabled=false;
+    el('spotify-web-broadcast').checked=data.settings.spotifyWebBroadcast===true;
+    source.setBroadcast(data.settings.spotifyWebBroadcast);
+    source.setPulse(data.settings.globalPulse);
     return data.settings;
+  }
+  async function writePreferences(patch) {
+    try { return await request({settings:patch}); }
+    catch(error) {
+      if(token) throw error;
+      await request();
+      return request({settings:patch});
+    }
   }
   async function sync() {
     try {
-      const {prefs,appearance}=await loadEngine;
       let saved;
+      const {prefs,appearance}=await loadEngine;
       if(prefs.needsRead(Boolean(token))) {
-        saved=await request();
+        saved??=await request();
         const old=legacy(appearance);
         const migrate=prefs.migration(old,saved);
         if(migrate.length) saved=await request({settings:select(old,migrate),migrate:true});
@@ -205,28 +240,31 @@
       }
       const patch=select(pending,prefs.batch());
       if(Object.keys(patch).length) {
-        try { saved=await request({settings:patch}); }
-        catch(error) {
-          if(token) throw error;
-          await request();
-          saved=await request({settings:patch});
-        }
+        saved=await writePreferences(patch);
         for(const key of prefs.confirm()) delete pending[key];
         rememberPending();
       }
       restore(saved);
-      el('close-to-tray').checked=pending.closeToTray ?? saved.closeToTray ?? true;
+      el('close-to-tray').checked=pending.closeToTray ?? saved?.closeToTray ?? true;
       el('close-to-tray').disabled=false;
       report('');
     } catch {
       el('close-to-tray').disabled=true;
-      report('Windows preferences are unavailable. Changes in this window will sync when Lummix reconnects.');
+      el('spotify-web-broadcast').disabled=true;
+      source.disconnected();
+      chatbox.disconnect();
+      report('Windows preferences are unavailable. Reopen Settings to reconnect.');
     }
   }
   function schedule() {queue=queue.then(sync,sync); return queue;}
-  function save(values) {Object.assign(pending,values); engine?.change(values); rememberPending(); schedule();}
+  function save(values) {
+    if ('spotifyWebSleep' in values) source.setSleep(values.spotifyWebSleep);
+    if ('spotifyWebMemorySaver' in values) source.setMemorySaver(values.spotifyWebMemorySaver);
+    if ('spotifyLibraryReturnSeconds' in values) source.setLibraryReturn(values.spotifyLibraryReturnSeconds);
+    Object.assign(pending,values); engine?.change(values); rememberPending(); schedule();
+  }
   for(const [name,id] of controls) el(id).addEventListener('change',()=>{
-    save({[name]:name==='snap'?Number(el(id).value):el(id).checked});
+    save({[name]:el(id).tagName==='SELECT'?Number(el(id).value):el(id).checked});
   });
   document.addEventListener('lum-background-chosen',event=>save(event.detail));
   el('settings').addEventListener('click',schedule);
@@ -291,6 +329,8 @@
   refresh.addEventListener('click',()=>run());
   install.addEventListener('click',()=>run('install'));
   remove.addEventListener('click',()=>run('remove'));
-  el('settings').addEventListener('click',()=>run());
-  if(el('settings-dialog').open)run();
+  document.addEventListener('lummix-settings-category',event=>{
+    if(event.detail.category==='xsoverlay')run();
+  });
+  if(el('settings-dialog').open && el('settings-dialog').dataset.category==='xsoverlay')run();
 })();

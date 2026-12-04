@@ -1,0 +1,47 @@
+#vrchat-chatbox-panel {container-type:inline-size;}
+#settings-dialog .osc-share {border-top:0;padding-top:0;align-items:center;}
+#settings-dialog .osc-share small {margin-top:.18em;font-weight:400;}
+#vrchat-chatbox-panel .osc-preview {
+  margin:1em 0 1.55em;padding:.95em 1.15em 1.05em;
+  border:1px solid color-mix(in srgb,var(--sheet-cue) 32%,var(--sheet-line));
+  border-inline-start:.22em solid var(--sheet-cue);border-radius:.7em;
+  background:color-mix(in srgb,var(--sheet-cue) 7%,var(--lum-bg,#26252b));
+}
+.osc-preview figcaption {display:flex;flex-wrap:wrap;align-items:baseline;gap:.15em .8em;font-size:.86em;color:var(--sheet-dim);}
+.osc-preview figcaption strong {color:var(--sheet-ink);font-weight:650;}
+#vrchat-chatbox-panel .osc-preview p {margin:.55em 0 0;line-height:1.35;font-size:1.28em;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;}
+#osc-options {display:grid;gap:1.45em;}
+.osc-fields {min-width:0;margin:0;padding:0;border:0;}
+.osc-fields legend {padding:0;margin:0 0 .45em;font-size:1.04em;font-weight:650;color:var(--sheet-ink);}
+#settings-dialog .osc-fields .setting-line {min-height:2.95em;margin:0;padding:.48em 0;gap:.7em;}
+.osc-fields small {margin:.1em 0 .7em;max-width:64ch;}
+.osc-number {display:inline-flex;flex:none;align-items:center;gap:.4em;font-variant-numeric:tabular-nums;}
+.osc-number span {font-size:.86em;color:var(--sheet-dim);}
+#osc-options input[type=number],#osc-options textarea {
+  box-sizing:border-box;margin:0;padding:.43em .58em;border:1px solid var(--sheet-line);border-radius:.45em;
+  font:inherit;color:var(--sheet-ink);background:var(--lum-bg,#24232a);
+}
+#osc-options input[type=number] {width:4.7em;min-height:2.5em;text-align:start;font-variant-numeric:tabular-nums;}
+#osc-options input.osc-port {width:5.7em;}
+#osc-custom {padding:.25em 0 .75em;}
+#osc-custom>label {display:block;margin:.15em 0 .4em;font-weight:550;}
+#osc-options textarea {display:block;width:100%;min-height:5em;resize:vertical;line-height:1.45;}
+#osc-custom .osc-insert,.osc-save>div {display:flex;flex-wrap:wrap;gap:.5em;margin:.55em 0;}
+#osc-options button {margin:0;padding:.45em .8em;min-height:2.55em;font:inherit;border-radius:.5em;}
+#osc-custom .osc-insert button {font-size:.88em;}
+#osc-save:enabled {background:var(--lum-control-accent,var(--sheet-cue));color:var(--lum-control-ink,var(--lum-contrast-on-accent,#14131b));font-weight:650;}
+#osc-options .osc-save {border-top:1px solid var(--sheet-line);padding-top:.4em;}
+#osc-options[data-dirty] .osc-save {position:sticky;bottom:0;z-index:1;padding:.35em .65em .55em;background:var(--lum-bg,#24232a);border:1px solid var(--sheet-line);border-radius:.6em;}
+#osc-options [aria-invalid=true] {border-color:var(--lum-error,#e79984);}
+#osc-options :is(textarea,input,select,button):focus-visible {outline:2px solid var(--sheet-cue);outline-offset:2px;}
+#settings-dialog #vrchat-chatbox-status {margin:.45em 0 0;}
+@container (min-width:46em) {
+  #osc-options {grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:2.2em;align-items:start;}
+  #osc-options:not([data-custom]) .osc-fields:nth-of-type(2) {grid-column:2;grid-row:1/span 2;}
+  #osc-options[data-custom] .osc-fields:first-child {grid-row:span 2;}
+  #osc-options .osc-save {grid-column:1/-1;}
+}
+@container (max-width:24em) {
+  #settings-dialog #osc-layout {max-width:58%;padding-inline:.45em;}
+  #settings-dialog .osc-fields .setting-line {min-height:3.15em;}
+}

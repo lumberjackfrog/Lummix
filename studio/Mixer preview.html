@@ -48,19 +48,26 @@ button:active:not(:disabled){outline-offset:2px}
 <style>button,button:hover,button:focus-visible,button:active{translate:none!important;scale:none!important;transform:none!important;animation:none!important;transition:none!important}</style>
 <link rel="stylesheet" href="desktop-theme.css">
 <link rel="stylesheet" href="mixer-console.css?v=transport-only">
-<link rel="stylesheet" href="mixer-visualizer.css">
-<link rel="stylesheet" href="mixer-settings.css?v=single-setup4">
+<link rel="stylesheet" href="mixer-settings.css?v=settings-navigation1">
 <link rel="stylesheet" href="transport-layout.css?v=window-chrome1">
+<link rel="stylesheet" href="chatbox-settings.css?v=1">
+<link rel="stylesheet" href="discord-presence.css">
 <link rel="stylesheet" href="global-pulse.css">
-<script src="global-pulse.js?v=media2" defer></script>
-<script src="mixer-visualizer.js" defer></script>
+<link rel="stylesheet" href="spotify-source.css">
+<script src="global-pulse.js?v=window-beat1" defer></script>
 <script src="controls-bridge.js"></script>
 <script src="output-gains.js?v=rust-controls1" defer></script>
-<script src="mixer-console.js?v=rust-controls1" defer></script>
+<script src="settings-navigation.js" defer></script>
+<script src="ovr-toolkit.js" defer></script>
+<script src="spotify-web-art.js" defer></script>
+<script src="spotify-source.js" defer></script>
+<script src="discord-presence.js" defer></script>
+<script src="mixer-console.js?v=settings-navigation1" defer></script>
 <script src="spotify-ducking.js?v=rust-controls1" defer></script>
 <script src="idle-art.js?v=rust-appearance1" defer></script>
 <script src="live-theme.js?v=rust-appearance1" defer></script>
-<script src="studio-preferences.js?v=rust-appearance1" defer></script>
+<script src="chatbox-settings.js?v=1" defer></script>
+<script src="studio-preferences.js?v=chatbox-settings2" defer></script>
 </head>
 <body><main class="frame">
 <div class="layout" id="layout">
@@ -79,24 +86,54 @@ button:active:not(:disabled){outline-offset:2px}
     <button type="button" id="window-close" aria-label="Close window" title="Close window"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10m0-10L5 15"/></svg></button>
   </div>
 </header>
-<div id="lum-visualizer"></div>
-<section class="transport-panel" aria-label="Spotify playback controls">
-<div class="transport-buttons">
-<button type="button" id="media-previous" aria-label="Previous track" title="Previous track" disabled><i class="glyph" data-glyph="previous"></i></button>
-<button type="button" id="media-back" aria-label="Back 15 seconds" title="Back 15 seconds" disabled><i class="glyph" data-glyph="back15"></i></button>
-<button type="button" id="spotify-play" aria-label="Play Spotify" title="Play Spotify" disabled><i class="glyph" data-glyph="play"></i></button>
-<button type="button" id="media-forward" aria-label="Forward 15 seconds" title="Forward 15 seconds" disabled><i class="glyph" data-glyph="forward15"></i></button>
-<button type="button" id="media-next" aria-label="Next track" title="Next track" disabled><i class="glyph" data-glyph="next"></i></button>
-<button type="button" id="media-stop" aria-label="Stop Spotify playback" title="Stop playback" disabled><i class="glyph" data-glyph="stop"></i></button>
+<div id="lum-visualizer">
+<div class="lum-viz-body">
+  <section id="spotify-web-pane" aria-label="Spotify Web Player" data-view="library">
+    <nav class="spotify-web-nav" aria-label="Web player navigation">
+      <div class="web-views" role="group" aria-label="Player view">
+        <button type="button" id="spotify-web-library" aria-controls="spotify-web-slot" aria-pressed="true"><i class="library-glyph" data-icon="library" aria-hidden="true"></i><span>Library</span></button>
+        <button type="button" id="spotify-web-listen" aria-controls="spotify-web-listening" aria-pressed="false"><i class="web-levels" aria-hidden="true"></i><span>Now playing</span></button>
+      </div>
+      <div class="web-history" role="group" aria-label="Browser controls">
+        <button type="button" data-web-action="back" aria-label="Go back" title="Go back" disabled><i class="library-glyph" data-icon="back" aria-hidden="true"></i></button>
+        <button type="button" data-web-action="forward" aria-label="Go forward" title="Go forward" disabled><i class="library-glyph" data-icon="forward" aria-hidden="true"></i></button>
+        <button type="button" data-web-action="reload" title="Reload Spotify"><i class="web-reload-icon" aria-hidden="true"></i><span class="web-sr-only">Reload</span></button>
+      </div>
+      <span id="spotify-web-status" role="status" aria-live="polite"></span>
+    </nav>
+    <section id="spotify-web-listening" aria-label="Now playing" hidden>
+      <div class="web-art-backdrop" aria-hidden="true"></div>
+      <button type="button" id="web-listening-browse" aria-label="Browse Spotify library" aria-controls="spotify-web-slot" title="Browse Spotify library">
+        <span class="web-sleeve-empty" aria-hidden="true"><i></i></span>
+        <img id="web-listening-art" alt="" hidden>
+        <span class="web-cover-hint" aria-hidden="true"><i class="library-glyph" data-icon="library"></i>Browse library</span>
+      </button>
+      <div class="web-listening-copy">
+        <span id="web-listening-state">Spotify Web Player</span>
+        <h2 id="web-listening-title" dir="auto">No track details yet</h2>
+        <p id="web-listening-artist" dir="auto">Open Library to browse Spotify.</p>
+        <div id="web-transport" role="group" aria-label="Spotify playback" hidden>
+          <button type="button" data-web-transport="previous" aria-label="Previous track" title="Previous track" disabled><i data-glyph="previous" aria-hidden="true"></i></button>
+          <button type="button" data-web-transport="toggle" aria-label="Play" title="Play" disabled><i class="web-toggle-symbol" aria-hidden="true"></i></button>
+          <button type="button" data-web-transport="next" aria-label="Next track" title="Next track" disabled><i data-glyph="next" aria-hidden="true"></i></button>
+          <button type="button" data-web-transport="stop" aria-label="Stop" title="Stop" disabled><i data-glyph="stop" aria-hidden="true"></i></button>
+        </div>
+        <p id="web-transport-feedback" role="status"></p>
+        <p id="web-listening-album" hidden><i aria-hidden="true"></i><span dir="auto"></span></p>
+      </div>
+    </section>
+    <div id="spotify-web-slot" aria-label="Spotify website"><div id="spotify-web-fallback" hidden>
+      <p>Open Spotify in your browser to sign in and listen.</p>
+      <a href="https://open.spotify.com/collection/tracks" target="_blank" rel="noopener noreferrer">Open Spotify Web Player ↗</a>
+    </div></div>
+  </section>
 </div>
-</section>
-<div class="connections"><button id="connect-spotify" class="connect-card" type="button"><i data-glyph="music"></i><span><strong>Connect Spotify</strong><small id="spotify-summary">Checking player…</small><small id="transport-message" role="status"></small></span><i data-glyph="arrow"></i></button>
-<button id="set-up-lummix" class="connect-card" type="button" aria-label="Set up Lummix" aria-describedby="headset-summary"><i data-glyph="headset"></i><span><strong id="quick-mix-label">Set up Lummix</strong><small id="headset-summary">Start mic + Spotify</small><small id="gain-feedback" role="status"></small></span></button></div>
+</div>
 <div class="channels">
 <section class="channel"><div class="head"><h3>Microphone</h3><small id="mic-state">Ready</small></div>
 <div class="strip-content"><label class="fader channel-fader"><input id="mic" aria-label="Microphone output gain" aria-orientation="vertical" type="range" min="0" max="200" value="100"><span class="fader-scale" aria-hidden="true"></span><output id="mic-read" for="mic">100%</output></label>
 <div class="strip-actions"><div class="meter" aria-hidden="true"><span id="mic-meter"></span></div><button id="mic-mute" class="pad" aria-pressed="false">Mute mic</button></div></div></section>
-<section class="channel"><div class="head"><h3>Spotify</h3><small id="music-state">Ready</small></div>
+<section class="channel"><div class="head"><h3>Spotify</h3><small id="music-state">Ready</small><div class="web-route-summary"><small id="player-music-state">Checking route…</small><button type="button" id="web-mix-settings" aria-label="Open Audio settings to send web music to VRChat" hidden>Enable</button></div></div>
 <div class="strip-content"><label class="fader channel-fader"><input id="music" aria-label="Music output gain" aria-orientation="vertical" type="range" min="0" max="200" value="100"><span class="fader-scale" aria-hidden="true"></span><output id="music-read" for="music">100%</output></label>
 <div class="strip-actions"><div class="meter" aria-hidden="true"><span id="music-meter"></span></div><button type="button" id="personal-volume" class="pad" aria-pressed="false">Mute Spotify</button></div></div></section>
 </div>
@@ -107,7 +144,7 @@ button:active:not(:disabled){outline-offset:2px}
 <aside class="wrist-area" id="wrist-preview">
   <div class="wrist-title"><h2>XSOverlay wrist</h2><small>Installed UI preview</small></div>
   <div class="wrist-view" id="wrist-view">
-    <iframe id="native-wrist" src="http://127.0.0.1:41836/preview" title="Installed XSOverlay wrist with adjacent Lummix toggle" allow="autoplay 'none'"></iframe>
+    <iframe id="native-wrist" title="Installed XSOverlay wrist with adjacent Lummix toggle" allow="autoplay 'none'"></iframe>
     <p class="wrist-error" id="wrist-error" hidden>The local wrist renderer is unavailable.</p>
   </div>
   <div class="wrist-detail"><span id="wrist-state">Mic ready</span><span id="wrist-summary">Output stopped</span></div>
@@ -117,17 +154,133 @@ button:active:not(:disabled){outline-offset:2px}
 </main>
 <dialog class="studio-sheet" id="settings-dialog" aria-labelledby="settings-title">
 <header class="sheet-head"><span class="sheet-icon" aria-hidden="true"><i data-glyph="settings"></i></span><h2 id="settings-title">Settings</h2><form method="dialog"><button class="close-settings sheet-close" aria-label="Close settings">×</button></form></header>
-<div class="sheet-scroll"><div class="sheet-grid settings-body">
-<section class="settings-group"><h3>Audio</h3>
-<div id="settings-mic-controls"></div><details id="settings-device-details"><summary>Virtual mic &amp; device details</summary><div id="settings-device-panels"></div></details>
-<div class="setting-line"><span>Lower music while I talk</span><button type="button" id="duck-live" aria-pressed="false">Ducking</button></div><small id="duck-live-state" role="status">Waiting for mixer audio.</small>
-<label class="setting-line"><span>Button sounds</span><input type="checkbox" id="sounds" role="switch"></label>
-<label class="setting-line"><span>Slider snapping</span><select id="slider-snapping" aria-describedby="snap-hint"><option value="0">Smooth (off)</option><option value="5">5 percentage points</option><option value="10" selected>10 percentage points</option><option value="20">20 percentage points</option></select></label>
-<small id="snap-hint">Applies to all Lummix sliders. Ducking snaps across its range, rounded to the nearest dB.</small>
+<div class="settings-layout">
+<div class="settings-categories" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
+  <button type="button" id="settings-tab-audio" role="tab" aria-controls="settings-audio-panel" aria-selected="true" data-category="audio"><i data-glyph="mic"></i>Audio routing</button>
+  <button type="button" id="settings-tab-players" role="tab" aria-controls="spotify-players-panel" aria-selected="false" tabindex="-1" data-category="players"><i data-glyph="music"></i>Web player</button>
+  <button type="button" id="settings-tab-chatbox" role="tab" aria-controls="vrchat-chatbox-panel" aria-selected="false" tabindex="-1" data-category="chatbox"><i data-glyph="chatbox"></i>VRChat chatbox</button>
+  <button type="button" id="settings-tab-discord" role="tab" aria-controls="discord-presence-panel" aria-selected="false" tabindex="-1" data-category="discord"><i data-glyph="music"></i>Discord activity</button>
+  <button type="button" id="settings-tab-xsoverlay" role="tab" aria-controls="xs-addon-panel" aria-selected="false" tabindex="-1" data-category="xsoverlay"><i data-glyph="wrist"></i>XSOverlay</button>
+  <button type="button" id="settings-tab-ovr-toolkit" role="tab" aria-controls="ovr-toolkit-panel" aria-selected="false" tabindex="-1" data-category="ovr-toolkit"><i data-glyph="wrist"></i>OVR Toolkit</button>
+  <button type="button" id="settings-tab-controls" role="tab" aria-controls="settings-controls-panel" aria-selected="false" tabindex="-1" data-category="controls"><i data-glyph="settings"></i>Mixer controls</button>
+  <button type="button" id="settings-tab-appearance" role="tab" aria-controls="settings-appearance-panel" aria-selected="false" tabindex="-1" data-category="appearance"><i data-glyph="appearance"></i>Appearance</button>
+  <button type="button" id="settings-tab-application" role="tab" aria-controls="app-settings" aria-selected="false" tabindex="-1" data-category="application"><i data-glyph="window"></i>Application</button>
+</div>
+<label class="settings-category-picker" for="settings-category">Category
+  <select id="settings-category" aria-label="Settings category"></select>
+</label>
+<div class="sheet-scroll settings-body">
+<small id="preferences-status" role="status" hidden></small>
+<section class="settings-group" id="settings-audio-panel" role="tabpanel" aria-labelledby="settings-tab-audio" tabindex="0"><h3 id="settings-audio-title">Audio routing</h3>
+<div class="audio-setup-action"><button type="button" id="set-up-lummix" aria-describedby="headset-summary"><i data-glyph="headset" aria-hidden="true"></i><span id="quick-mix-label">Set up Lummix</span></button><small id="headset-summary">Choose your microphone</small></div>
+<small id="gain-feedback" role="status"></small>
+<div id="settings-mic-controls">
+<section class="sheet-panel sheet-feature" id="mic-input-panel"><h3>Microphone + Spotify</h3>
+<label for="mic-recording-source">Microphone input</label>
+<div class="mic-source-picker"><select id="mic-recording-source" aria-describedby="mic-source-note" disabled><option value="" disabled>Choose a microphone</option></select>
+<button id="save-mic-source" type="button" aria-label="Save microphone choice" disabled>Save</button></div>
+<p id="mic-source-note"></p>
+<details class="mix-quick-start"><summary>Quick start for VRChat</summary><ol>
+<li>Open <strong>Library</strong> in Lummix, sign in to Spotify and play a song.</li>
+<li>Choose your physical microphone above and select <strong>Save</strong>. If setup asks for VB-CABLE, install it and restart Windows when prompted.</li>
+<li>In VRChat, open <strong>Settings → Audio &amp; Voice → Microphone</strong> and choose the Lummix device shown in setup. Speak and check the input meter.</li>
+</ol><p>To share the song with your microphone, turn on <strong>Send web music to VRChat</strong>. Use the Spotify fader to adjust the outgoing music level.</p></details>
+<div id="private-check" hidden>
+<button type="button" id="test-mix" aria-describedby="test-mix-status">Test my mix</button>
+<p id="test-mix-status" role="status">Speak and play Spotify for an 8-second private check.</p>
+<div id="test-levels" hidden>
+<label>Mic <meter id="test-level-mic" min="0" max="1" value="0"></meter><output>—</output></label>
+<label>Spotify <meter id="test-level-music" min="0" max="1" value="0"></meter><output>—</output></label>
+<label>Mix <meter id="test-level-mix" min="0" max="1" value="0"></meter><output>—</output></label>
+</div></div>
+<div class="sheet-actions mic-live-actions"><button type="button" id="mic-live-action" hidden disabled>Pause mix</button><span id="mic-live-status" role="status">Checking the audio route…</span></div>
+<p id="mix-spotify-status" role="status"></p>
+<p id="mic-live-error" role="status" hidden></p>
 </section>
-<section class="settings-group" id="xs-addon-panel" aria-labelledby="xs-addon-title">
+</div>
+<details id="settings-device-details"><summary>Virtual mic &amp; device details</summary>
+<div id="settings-device-panels">
+<section class="sheet-panel" id="cable-panel"><h3>VRChat microphone</h3>
+<p class="sheet-result" id="mic-status-title" role="status">Checking VB-CABLE…</p>
+<p id="cable-status"></p>
+<p id="windows-sound-note" role="status" hidden></p>
+<button id="restore-audio" type="button" hidden>Restore my audio devices</button>
+<p id="restore-audio-status" role="status" hidden></p>
+<div id="mic-route" hidden><p id="mic-route-note">In VRChat → Settings → Audio &amp; Voice → Microphone, choose <strong id="mic-endpoint"></strong>.</p></div>
+<div class="sheet-actions"><button id="redetect" type="button">Check again</button></div></section>
+<section class="sheet-panel" id="headset-panel"><h3>Your VR headset</h3><p class="sheet-secondary" id="detect-result" role="status">Checking for a connected headset…</p>
+<div id="device-list"></div><p id="headset-context"></p><details id="device-evidence"><summary>Windows &amp; SteamVR details</summary><div id="device-details"></div></details></section>
+<p class="sheet-credit">VB-CABLE is donationware by <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener">VB-Audio</a>. <a href="https://vb-audio.com/Services/licensing.htm" target="_blank" rel="noopener">Support VB-CABLE</a></p>
+</div></details>
+<label class="setting-line"><span>Send web music to VRChat</span><input type="checkbox" role="switch" id="spotify-web-broadcast" aria-describedby="spotify-web-broadcast-help" disabled></label>
+<small id="spotify-web-broadcast-help">The Spotify fader changes what other people hear.</small>
+<div class="setting-line"><span>Lower music while I talk</span><button type="button" id="duck-live" aria-pressed="false">Ducking</button></div><small id="duck-live-state" role="status">Waiting for mixer audio.</small>
+</section>
+<section class="settings-group" id="spotify-players-panel" role="tabpanel" aria-labelledby="settings-tab-players" tabindex="0" hidden>
+<h3>Web player</h3>
+<label class="setting-line" id="spotify-web-return-setting" hidden><span>Return to Now Playing after Library is idle</span><select id="spotify-web-return" disabled><option value="30">30 seconds</option><option value="60" selected>1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="0">Never</option></select></label>
+<label class="setting-line" id="spotify-web-memory-setting" hidden><span>Use less memory while listening</span><input type="checkbox" id="spotify-web-memory" role="switch" aria-describedby="spotify-web-memory-help" checked disabled></label>
+<small id="spotify-web-memory-help" hidden>Music keeps playing. After 15 seconds without input, or when you switch apps, Lummix asks the browser to free memory. Browsing restores its usual budget.</small>
+<label class="setting-line" id="spotify-web-sleep-setting" hidden><span>Sleep web player when paused</span><input type="checkbox" id="spotify-web-sleep" role="switch" aria-describedby="spotify-web-sleep-help" disabled></label>
+<small id="spotify-web-sleep-help" hidden>The web player sleeps to save memory after 10 minutes of paused playback while Lummix is minimized or in the tray. It wakes when you reopen Lummix. Music stays paused.</small>
+</section>
+<section class="settings-group" id="vrchat-chatbox-panel" role="tabpanel" aria-labelledby="settings-tab-chatbox" tabindex="0" hidden>
+<h3 id="vrchat-chatbox-title">VRChat chatbox</h3>
+<label class="setting-line osc-share"><span><strong>Share now playing</strong><small id="vrchat-chatbox-note">Send your saved message above your avatar while Spotify plays.</small></span><input type="checkbox" id="vrchat-now-playing" role="switch" aria-describedby="vrchat-chatbox-note" disabled></label>
+<figure class="osc-preview" aria-labelledby="osc-preview-label">
+  <figcaption><strong id="osc-preview-label">Private preview</strong><span id="osc-preview-source">Example track</span></figcaption>
+  <p id="osc-preview-text" dir="auto"></p>
+</figure>
+<form id="osc-options" novalidate>
+  <fieldset class="osc-fields"><legend>Message</legend>
+    <label class="setting-line" for="osc-layout"><span>Message layout</span><select id="osc-layout">
+      <optgroup label="Presets"><option value="title-artist">Song — Artist</option><option value="artist-title">Artist — Song</option><option value="title">Song only</option></optgroup>
+      <optgroup label="Your layouts"><option value="custom-1">Custom 1</option><option value="custom-2">Custom 2</option><option value="custom-3">Custom 3</option></optgroup>
+    </select></label>
+    <div id="osc-custom" hidden>
+      <label for="osc-template">Custom message</label>
+      <textarea id="osc-template" rows="3" maxlength="300" aria-describedby="osc-template-help" spellcheck="false" dir="auto"></textarea>
+      <div class="osc-insert"><button type="button" data-osc-token="{title}">Insert song title</button><button type="button" data-osc-token="{artist}">Insert artist</button><button type="button" data-osc-token="{progress}">Insert progress</button><button type="button" data-osc-token="{duration}">Insert duration</button></div>
+      <small id="osc-template-help">Use text, emoji and line breaks. Web tracks show –:–– for progress and duration. VRChat allows up to 144 characters and 9 lines.</small>
+    </div>
+    <label class="setting-line"><span>Start with a music note <span aria-hidden="true">♪</span></span><input type="checkbox" id="osc-note" role="switch" checked></label>
+  </fieldset>
+  <fieldset class="osc-fields"><legend>Post timing</legend>
+    <div class="setting-line"><label for="osc-gap">Minimum time between posts</label><span class="osc-number"><input id="osc-gap" type="number" inputmode="numeric" min="5" max="120" step="1" value="10" aria-describedby="osc-gap-hint"><span aria-hidden="true">sec</span></span></div>
+    <small id="osc-gap-hint">5–120 seconds. When you skip quickly, only the latest song is sent.</small>
+    <label class="setting-line"><span>Repeat during a song</span><input type="checkbox" id="osc-repeat" role="switch" aria-controls="osc-repeat-row" aria-describedby="osc-repeat-hint"></label>
+    <small id="osc-repeat-hint">Off sends once per song.</small>
+    <div class="setting-line" id="osc-repeat-row" hidden><label for="osc-repeat-every">Repeat every</label><span class="osc-number"><input id="osc-repeat-every" type="number" inputmode="numeric" min="15" max="300" step="1" value="45" aria-describedby="osc-repeat-hint"><span aria-hidden="true">sec</span></span></div>
+    <label class="setting-line"><span>Clear message when paused</span><input type="checkbox" id="osc-clear" role="switch" checked></label>
+  </fieldset>
+  <fieldset class="osc-fields"><legend>Connection</legend>
+    <label class="setting-line"><span>Send messages to</span><select id="osc-destination"><option value="vrchat">VRChat directly</option><option value="relay">Local OSC router</option></select></label>
+    <div class="setting-line"><label for="osc-port" id="osc-port-label">VRChat input port</label><input class="osc-port" id="osc-port" type="number" inputmode="numeric" min="1" max="65535" step="1" value="9000" aria-describedby="vrchat-chatbox-setup osc-router-help"></div>
+    <small id="vrchat-chatbox-setup">Turn on <strong>OSC → Enabled</strong> in VRChat’s Action Menu. Match VRChat’s input port on this PC. The default is 9000.</small>
+    <small id="osc-router-help" hidden>Use your router’s listening port on this PC and forward <code>/chatbox/input</code> to VRChat. Tracking and face parameters use their existing routes.</small>
+    <button type="button" id="osc-check">Check connection</button>
+    <small id="osc-connection-status" role="status" hidden></small>
+  </fieldset>
+  <div class="osc-save"><div><button type="submit" id="osc-save" disabled>Save changes</button><button type="button" id="osc-discard" hidden>Discard edits</button></div><small id="vrchat-chatbox-status" role="status" hidden></small></div>
+</form>
+</section>
+<section class="settings-group" id="discord-presence-panel" role="tabpanel" aria-labelledby="settings-tab-discord" tabindex="0" hidden>
+<h3>Discord activity</h3>
+<div id="discord-sharing-controls" hidden>
+<label class="setting-line"><span>Share my Spotify activity</span><input type="checkbox" role="switch" id="discord-share" aria-describedby="discord-share-note" disabled></label>
+<small id="discord-share-note">Show your song and artist as a Lummix activity. Discord’s activity privacy settings apply.</small>
+</div>
+<p id="discord-state" role="status" hidden></p>
+<details id="discord-listen-along" open><summary>Listen Along with friends</summary>
+<p>In Discord, open <strong>User Settings → Connections</strong> and link the Spotify account you use here. Play a song, then use <strong>+</strong> in a Discord chat to invite friends once Discord sees your playback. Friends need Spotify Premium to join.</p>
+<a href="https://support.discord.com/hc/en-us/articles/360000167212-Discord-Spotify-Connection" target="_blank" rel="noopener">Discord’s Spotify setup guide</a>
+</details>
+</section>
+<section class="settings-group" id="xs-addon-panel" role="tabpanel" aria-labelledby="settings-tab-xsoverlay" tabindex="0" hidden>
 <h3 id="xs-addon-title">XSOverlay</h3>
+<label class="setting-line"><span>Show wrist preview</span><input type="checkbox" id="companion" role="switch" checked></label>
 <strong id="xs-addon-name">Lummix wrist add-on</strong>
+<p>The wrist slider changes Spotify in your headphones and in the mix sent to VRChat. Use the desktop music fader to adjust outgoing gain separately.</p>
 <p id="xs-addon-state" role="status">Checking installation…</p>
 <p id="xs-addon-instruction" hidden></p>
 <div class="sheet-actions">
@@ -136,17 +289,36 @@ button:active:not(:disabled){outline-offset:2px}
 <button type="button" id="xs-addon-refresh">Check again</button>
 </div>
 </section>
-<section class="settings-group"><h3>Appearance</h3>
-<label class="setting-line"><span>Show wrist preview</span><input type="checkbox" id="companion" role="switch" checked></label>
+<section class="settings-group" id="ovr-toolkit-panel" role="tabpanel" aria-labelledby="settings-tab-ovr-toolkit" tabindex="0" hidden>
+<h3>OVR Toolkit</h3>
+<strong>Lummix wristwatch module</strong>
+<p>Mute your microphone or outgoing music, control Spotify playback and adjust your personal listening volume from your wrist.</p>
+<p id="ovr-addon-state" role="status" aria-live="polite">Checking Steam libraries…</p>
+<div class="sheet-actions">
+<button type="button" id="ovr-addon-install" hidden>Install wrist module</button>
+<button type="button" id="ovr-addon-remove" hidden>Remove wrist module</button>
+<button type="button" id="ovr-addon-refresh">Check again</button>
+</div>
+<small id="ovr-addon-help" hidden>Start or restart OVR Toolkit when you next use VR, then open Lummix on the wristwatch.</small>
+</section>
+<section class="settings-group" id="settings-controls-panel" role="tabpanel" aria-labelledby="settings-tab-controls" tabindex="0" hidden><h3 id="settings-controls-title">Mixer controls</h3>
+<label class="setting-line"><span>Button sounds</span><input type="checkbox" id="sounds" role="switch"></label>
+<label class="setting-line"><span>Slider snapping</span><select id="slider-snapping" aria-describedby="snap-hint"><option value="0">Smooth (off)</option><option value="5">5 percentage points</option><option value="10" selected>10 percentage points</option><option value="20">20 percentage points</option></select></label>
+<small id="snap-hint">Applies to all Lummix sliders. Ducking snaps across its range, rounded to the nearest dB.</small>
+</section>
+<section class="settings-group" id="settings-appearance-panel" role="tabpanel" aria-labelledby="settings-tab-appearance" tabindex="0" hidden><h3 id="settings-appearance-title">Appearance</h3>
 <label class="setting-line"><span>Global pulse</span><input type="checkbox" id="global-pulse" role="switch" aria-describedby="global-pulse-note"></label>
-<small id="global-pulse-note">Gently lights desktop and wrist edges with local Spotify playback.</small>
-<label class="setting-line"><span>Follow XSOverlay colors</span><input type="checkbox" id="follow-theme" role="switch" checked></label>
+<small id="global-pulse-note">The window edges and wrist light up to the beat in the album’s colors.</small>
+<label class="setting-line" id="gentle-pulse-row" hidden><span>Beat glow with Windows animations off</span><input type="checkbox" id="gentle-pulse" role="switch" aria-describedby="gentle-pulse-note"></label>
+<small id="gentle-pulse-note" hidden>A steady outline brightens on the beat around the whole window. The artwork stays still.</small>
+<label class="setting-line"><span>Follow artwork and XSOverlay colors</span><input type="checkbox" id="follow-theme" role="switch" checked></label>
 <small id="theme-status" role="status">Saved XSOverlay theme</small>
+<label class="setting-line" id="spotify-web-tint-setting"><span>Tint Spotify’s library</span><input type="checkbox" id="spotify-web-tint" role="switch" checked></label>
 <label class="setting-line" id="manual-appearance" hidden><span>Dark desktop</span><input type="checkbox" id="dark" role="switch" checked></label>
 <label class="setting-line"><span>Background</span><select id="idle-style"><option value="album">Album artwork</option><option value="custom">My image</option></select></label>
 <label class="art-upload" id="background-picker" hidden>Background image<input type="file" id="idle-image" accept="image/png,image/jpeg,image/webp"></label><small id="art-message" role="status"></small>
 </section>
-<section class="settings-group" id="app-settings"><h3>Application</h3>
+<section class="settings-group" id="app-settings" role="tabpanel" aria-labelledby="settings-tab-application" tabindex="0" hidden><h3 id="settings-app-title">Application</h3>
 <div class="setting-line" id="fullscreen-row" hidden><span>Display</span><button type="button" id="app-fullscreen">Toggle fullscreen</button></div>
 <label class="setting-line" id="tray-row" hidden><span>Close to system tray</span><input type="checkbox" id="close-to-tray" role="switch" checked></label>
 <label class="setting-line" id="startup-row" hidden><span>Start with Windows</span><input type="checkbox" id="start-with-windows" role="switch" aria-describedby="startup-status" disabled></label>
@@ -157,41 +329,10 @@ button:active:not(:disabled){outline-offset:2px}
 <div class="diagnostic-actions"><button type="button" id="logs-open">Open logs</button><button type="button" id="logs-clear">Clear logs</button></div>
 <small id="logs-status" role="status"></small></details>
 <div class="setting-line" id="exit-row" hidden><span>Quit Lummix completely</span><button type="button" id="app-exit">Exit app</button></div>
-<small id="preferences-status" role="status" hidden></small>
+<details class="settings-lab" hidden><summary>Preview tools</summary><div><label>Mic input <select id="input"><option>Headset microphone</option><option>USB microphone</option><option value="lost">Simulate device loss</option></select></label><button id="talk" type="button" aria-pressed="false">Test speech fade</button><button id="monitor" aria-pressed="false">Monitor test</button><button id="connection">Simulate disconnect</button><button id="details">Mix details</button></div></details>
 </section>
-<details class="settings-lab"><summary>Preview tools</summary><div><label>Mic input <select id="input"><option>Headset microphone</option><option>USB microphone</option><option value="lost">Simulate device loss</option></select></label><button id="talk" type="button" aria-pressed="false">Test speech fade</button><button id="monitor" aria-pressed="false">Monitor test</button><button id="connection">Simulate disconnect</button><button id="details">Mix details</button></div></details>
 </div></div>
 </dialog>
-<dialog class="studio-sheet connect-dialog" id="mic-connect-dialog" aria-labelledby="mic-connect-title">
-<header class="sheet-head"><span class="sheet-icon" aria-hidden="true"><i data-glyph="mic"></i></span><h2 id="mic-connect-title">Lummix mix</h2><form method="dialog"><button class="close-settings sheet-close" aria-label="Close mix status">×</button></form></header>
-<div class="sheet-scroll"><div class="sheet-grid" id="mix-progress-panels">
-<section class="sheet-panel sheet-feature" id="mic-input-panel"><h3>Microphone + Spotify</h3>
-<label for="mic-recording-source">Microphone input</label>
-<select id="mic-recording-source" disabled><option value="">Auto detect</option></select>
-<p id="mic-source-note"></p>
-<div class="sheet-actions mic-live-actions"><button type="button" id="mic-live-action" disabled>Start mix</button><span id="mic-live-status" role="status">Checking the audio route…</span></div>
-<p id="mix-spotify-status" role="status">Start the mix to send your microphone and available Spotify audio to VRChat.</p>
-<p id="setup-player-status" role="status" hidden></p>
-<a id="setup-player-help" href="https://www.spotify.com/download/windows/" target="_blank" rel="noopener" hidden>Get the desktop app from Spotify</a>
-<p id="mic-live-error" role="status" hidden></p>
-</section>
-<section class="sheet-panel" id="cable-panel"><h3>VRChat microphone</h3>
-<p class="sheet-result" id="mic-status-title" role="status">Checking VB-CABLE…</p>
-<p id="cable-status"></p>
-<div id="mic-route" hidden><p id="mic-route-note">In VRChat → Settings → Audio &amp; Voice → Microphone, choose <strong id="mic-endpoint"></strong>.</p></div>
-<div class="sheet-actions"><button id="redetect" type="button">Check again</button></div></section>
-<section class="sheet-panel" id="headset-panel"><h3>Your VR headset</h3><p class="sheet-secondary" id="detect-result" role="status">Checking for a connected headset…</p>
-<div id="device-list"></div><p id="headset-context"></p><details id="device-evidence"><summary>Windows &amp; SteamVR details</summary><div id="device-details"></div></details></section>
-<p class="sheet-credit">VB-CABLE is donationware by <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener">VB-Audio</a>. <a href="https://vb-audio.com/Services/licensing.htm" target="_blank" rel="noopener">Support VB-CABLE</a></p>
-</div></div></dialog>
-<dialog class="studio-sheet connect-dialog" id="player-connect-dialog" aria-labelledby="player-connect-title">
-<header class="sheet-head"><span class="sheet-icon" aria-hidden="true"><i data-glyph="music"></i></span><h2 id="player-connect-title">Spotify</h2><form method="dialog"><button class="close-settings sheet-close" aria-label="Close spotify">×</button></form></header>
-<div class="sheet-scroll"><div class="sheet-grid">
-<section class="sheet-panel sheet-feature"><h3>Personal player</h3><p class="sheet-result" id="player-result" role="status">Looking for your player…</p>
-<div class="sheet-actions"><button type="button" id="personal-transport" hidden>Play</button>
-<a id="open-player" href="spotify:" hidden>Open Spotify</a><button type="button" id="install-player" hidden>Install Spotify desktop</button><a id="download-player" href="https://www.spotify.com/download/windows/" target="_blank" rel="noopener" hidden>Get the desktop app from Spotify</a>
-<button type="button" id="retry-player">Check again</button></div><p id="player-setup-status" role="status" hidden></p></section>
-<section class="sheet-panel" id="player-connection" hidden><h3>Connection</h3><dl class="sheet-facts"><dt>Windows player</dt><dd id="player-edition"></dd><dt>Playback</dt><dd id="player-playback-state"></dd></dl></section></div></div></dialog>
 <dialog class="studio-sheet" id="details-dialog" aria-labelledby="details-title">
 <header class="sheet-head"><span class="sheet-icon" aria-hidden="true"><i data-glyph="settings"></i></span><h2 id="details-title">Mix details</h2><form method="dialog"><button class="close-settings sheet-close" aria-label="Close mix details">×</button></form></header>
 <div class="sheet-scroll"><div class="sheet-grid"><section class="sheet-panel sheet-feature"><h3>Current mix</h3><p class="sheet-result" id="details-state" role="status"></p></section>
@@ -320,7 +461,7 @@ function render() {
   write('connection',state.linked ? 'Simulate disconnect' : 'Reconnect wrist');
   write('personal-volume',state.spotifyMuted?'Unmute Spotify':'Mute Spotify');get('personal-volume').setAttribute('aria-pressed',String(state.spotifyMuted));
   for(const channel of ['mic','music'])get(channel).style.setProperty('--level',(Number(get(channel).value)/2)+'%');
-  window.LumVisualizer?.setState({suspended:document.documentElement.dataset.boardView==='wrist',enabled:true});
+  get('lum-visualizer').hidden = document.documentElement.dataset.boardView === 'wrist';
 }
 let soundContext;
 function cue() {
@@ -351,11 +492,34 @@ get('input').addEventListener('change',()=>{state.active=false;state.monitor=fal
 for(const id of ['mic','music']) get(id).addEventListener('input',render);
 const wristOrigin = 'http://127.0.0.1:41836';
 const nativeWrist = get('native-wrist');
-let wristReady = false;
+let wristReady = false, wristTimeout = 0;
+function selectWristDocument() {
+  const root = document.documentElement;
+  const view = root.dataset.boardView;
+  if (!view && location.href==='about:srcdoc' && window.frameElement?.id==='canvas') return;
+  const personal = root.dataset.spotifyPlayer==='web';
+  const shown = view==='wrist' || (view!=='desktop' && get('companion').checked);
+  if (!shown && !window.LumSpotifySource?.selectionReady) return;
+  const needsArtworkColors = get('follow-theme').checked && (!personal || root.dataset.background==='custom');
+  const full = shown || needsArtworkColors;
+  const source = wristOrigin + (full ? '/preview' : '/preview-theme');
+  if (nativeWrist.getAttribute('src')===source) return;
+  clearTimeout(wristTimeout);
+  wristReady=false;
+  get('wrist-error').hidden=true;
+  nativeWrist.src=source;
+  document.dispatchEvent(new Event('lum-wrist-document'));
+  if(full) wristTimeout=setTimeout(()=>{if(!wristReady)get('wrist-error').hidden=false;},2500);
+}
+for(const type of ['DOMContentLoaded','lum-view','lum-background','lum-spotify-source','lum-spotify-selection-ready','lum-preferences-applied']){
+  document.addEventListener(type,selectWristDocument);
+}
+for(const id of ['companion','follow-theme'])get(id).addEventListener('change',selectWristDocument);
 function sendWristState() {
+  if(nativeWrist.getAttribute('src')!==wristOrigin+'/preview')return;
   nativeWrist.contentWindow?.postMessage({
-    type:'lum-wrist-state', micMuted:state.micMuted, musicMuted:state.spotifyMuted, musicTarget:'spotify',musicLevel:Number(get('music').value),
-    snapPoints:Number(snapPreference.value),linked:state.linked && usable(), outputActive:state.active && usable()
+    type:'lum-wrist-state', micMuted:state.micMuted, musicMuted:state.spotifyMuted, musicTarget:'spotify',
+    linked:state.linked && usable(), outputActive:state.active && usable()
   }, wristOrigin);
 }
 function sizeWrist() {
@@ -372,10 +536,6 @@ window.addEventListener('message',event=>{
     wristReady=true;
     get('wrist-error').hidden=true;
     sendWristState();
-  } else if(event.data?.type==='lum-wrist-music-level' && state.linked && usable() && Number.isInteger(event.data.value) && event.data.value>=0 && event.data.value<=200){
-    window.LumControls.then(controls=>{
-      window.LumOutputGains?.set({musicGain:snapPercent(event.data.value,200,controls)});
-    }).catch(()=>{});
   } else if(event.data?.type==='lum-wrist-toggle-music' && state.linked && usable()){
     window.LumOutputGains?.set({musicMuted:!state.spotifyMuted});cue();
   } else if(event.data?.type==='lum-wrist-toggle-mic' && state.linked && usable()){
@@ -383,7 +543,6 @@ window.addEventListener('message',event=>{
     cue();
   }
 });
-setTimeout(()=>{if(!wristReady)get('wrist-error').hidden=false;},2500);
 render();
 </script>
 </body></html>

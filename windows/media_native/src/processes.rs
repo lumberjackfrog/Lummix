@@ -102,6 +102,11 @@ pub(super) fn process_tree(root_pid: u32) -> Result<Option<HashMap<u32, u32>>> {
 }
 
 fn process_identity(pid: u32, buffer: &mut [u16]) -> Result<(String, f64)> {
+    let (path, ticks) = process_filetime(pid, buffer)?;
+    Ok((path, unix_seconds(ticks)))
+}
+
+fn process_filetime(pid: u32, buffer: &mut [u16]) -> Result<(String, u64)> {
     let handle = Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)? });
     let mut size = buffer.len() as u32;
     unsafe {
@@ -114,18 +119,47 @@ fn process_identity(pid: u32, buffer: &mut [u16]) -> Result<(String, f64)> {
     }
     Ok((
         String::from_utf16_lossy(&buffer[..size as usize]),
-        creation_time(handle.0)?,
+        creation_ticks(handle.0)?,
     ))
 }
 
+/// Resolve a WebView reported by our own desktop host over the inherited media pipe.
+/// The helper and browser must be live, direct children of the same executable and session.
+pub fn owned_webview_identity(browser: u32) -> Option<(std::path::PathBuf, u64)> {
+    let helper = std::process::id();
+    if browser == 0 || browser == helper { return None; }
+    let rows = process_snapshot().ok()?;
+    let parent = |pid| rows.iter().find(|row| row.th32ProcessID == pid).map(|row| row.th32ParentProcessID);
+    let desktop = parent(helper)?;
+    let session = current_session().ok()?;
+    if desktop == 0 || browser == desktop || parent(browser) != Some(desktop)
+        || !in_session(desktop, session) || !in_session(browser, session) { return None; }
+    let mut buffer = vec![0u16; 32768];
+    let (ours, helper_created) = process_filetime(helper, &mut buffer).ok()?;
+    let (owner, desktop_created) = process_filetime(desktop, &mut buffer).ok()?;
+    let (image, browser_created) = process_filetime(browser, &mut buffer).ok()?;
+    let image = std::path::PathBuf::from(image);
+    if !ours.eq_ignore_ascii_case(&owner) || desktop_created > helper_created || desktop_created > browser_created
+        || !image.file_name()?.eq_ignore_ascii_case("msedgewebview2.exe")
+        || !matches_creation(desktop, unix_seconds(desktop_created))
+        || !matches_creation(browser, unix_seconds(browser_created)) { return None; }
+    Some((image, browser_created))
+}
+
 fn creation_time(handle: HANDLE) -> Result<f64> {
+    creation_ticks(handle).map(unix_seconds)
+}
+
+pub(super) fn unix_seconds(ticks: u64) -> f64 {
+    ticks.saturating_sub(116_444_736_000_000_000) as f64 / 10_000_000.0
+}
+
+fn creation_ticks(handle: HANDLE) -> Result<u64> {
     let mut created = FILETIME::default();
     let mut others = [FILETIME::default(); 3];
     let [exited, kernel, user] = &mut others;
     unsafe { GetProcessTimes(handle, &mut created, exited, kernel, user)? };
-    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-    let unix = ticks.saturating_sub(116_444_736_000_000_000);
-    Ok(unix as f64 / 10_000_000.0)
+    Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 
 pub(super) fn matches_creation(pid: u32, expected: f64) -> bool {

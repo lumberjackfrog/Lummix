@@ -432,6 +432,10 @@ pub fn decode_path(path: &str) -> Option<String> {
 }
 
 pub fn parse_body(request: &mut Request) -> Result<Value, u16> {
+    serde_json::from_slice(&json_bytes(request)?).map_err(|_| 400)
+}
+
+pub(crate) fn json_bytes(request: &mut Request) -> Result<Vec<u8>, u16> {
     let mime = single_header(request, "Content-Type").unwrap_or("");
     if !mime
         .split(';')
@@ -451,8 +455,7 @@ pub fn parse_body(request: &mut Request) -> Result<Value, u16> {
     {
         return Err(400);
     }
-    let data = request.body(size).map_err(|_| 400u16)?;
-    serde_json::from_slice(&data).map_err(|_| 400)
+    request.body(size).map_err(|_| 400u16)
 }
 
 pub fn token() -> Option<String> {

@@ -15,7 +15,7 @@ $previous = $env:PYTHONPATH
 $previousHost = $env:LUMMIX_HOST_DLL
 try {
     $env:PYTHONPATH = "$windows;$windows\runtime;$windows\packaging"
-    $env:LUMMIX_HOST_DLL = Join-Path $root '.build\host\release\lummix_host.dll'
+    $env:LUMMIX_HOST_DLL = Join-Path $root '.build\host\x86_64-pc-windows-msvc\release\lummix_host.dll'
     $tests = @('update_test.py','spotify_setup_test.py','profile_recovery_test.py','cable_setup_test.py','cable_gain_test.py','cable_alias_test.py','spotify_cable_guard_test.py',
                'mic_route_test.py','mix_duck_test.py','native_mix_test.py','media_native_test.py','spotify-test.py','mix_gains_test.py','spotify_volume_test.py')
     if ($Frozen) { $tests += 'test_runtime.py' }
@@ -23,4 +23,6 @@ try {
         & $Python -B (Join-Path "$windows\tests" $test)
         if ($LASTEXITCODE -ne 0) { throw "$test failed." }
     }
+    & $Python -B (Join-Path $root 'tests\test_store_package.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Store packaging regression tests failed.' }
 } finally { $env:PYTHONPATH = $previous; $env:LUMMIX_HOST_DLL = $previousHost }

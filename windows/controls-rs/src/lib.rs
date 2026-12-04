@@ -579,3 +579,5 @@ mod action_tests {
     }
 }
 mod appearance;
+mod chatbox_bridge;
+mod chatbox_caption;

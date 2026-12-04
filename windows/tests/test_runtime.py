@@ -1,8 +1,6 @@
 """Exercise packaged helpers from a different directory without a Python on PATH."""
 import argparse
-import base64
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -18,10 +16,10 @@ import requests
 import psutil
 from native_qa import STAGED, STUDIO_FILES, verify_bundle, verify_listener
 
-MEDIA_CAPABILITIES = {"spotify-session-peak-v1", "mic-route-v1", "mixer-duck-v1", "studio-preferences-v1",
-                      "mix-setup-alias-v1", "cable-restart-v1", "spotify-detection-v2", "spotify-window-artwork-v1"}
+MEDIA_CAPABILITIES = {"spotify-web-player-v1", "mic-route-v1", "mixer-duck-v1", "studio-preferences-v1",
+                      "mix-setup-alias-v1", "cable-restart-v1"}
 if sys.getwindowsversion().build >= 20348:
-    MEDIA_CAPABILITIES.add("spotify-process-mix-v1")
+    MEDIA_CAPABILITIES.add("spotify-web-process-mix-v1")
 
 HERE = Path(__file__).resolve().parent
 EVIDENCE = HERE.parents[1] / ".build/qa"
@@ -79,7 +77,7 @@ def verify_reinstall_profile(exe, phase):
         assert all(path.is_file() for path in files), "Uninstall removed a seeded settings file"
         if phase == "recover":
             saved = json.loads(backup.read_bytes())["settings"][preferences.name]
-            assert saved == json.loads(preferences.read_bytes()) == {"settings": TEST_PREFERENCES}
+            assert saved == json.loads(preferences.read_bytes()) == {"settings": TEST_PREFERENCES | {"spotifyPlayer": "web"}}
             preferences.write_bytes(b"{")
 
     log = EVIDENCE / f"profile-{phase}.log"
@@ -113,16 +111,20 @@ def verify_reinstall_profile(exe, phase):
                     break
                 except requests.ConnectionError:
                     time.sleep(.2)
-            assert health["service"] == "lummix-media" and MEDIA_CAPABILITIES <= set(health["capabilities"])
+            assert health["service"] == "lummix-media"
+            web_host = "spotify-web-player-v1" in health["capabilities"]
+            # The seed can run the preceding release, whose profile has no source preference.
+            expected = TEST_PREFERENCES | ({"spotifyPlayer": "web"} if web_host else {})
+            if phase != "seed" or web_host:
+                assert MEDIA_CAPABILITIES <= set(health["capabilities"])
             if phase != "seed":
                 verify_listener(exe, child.pid, "127.0.0.2", 41838)
-                assert "spotify-smtc-rust-v1" in health["capabilities"]
             settings = request("/mix/preferences")
             mix = request("/mix/gains")
             if phase == "seed":
                 settings = request("/mix/preferences", token=settings["token"], patch={"settings": TEST_PREFERENCES})
                 mix = request("/mix/gains", token=mix["token"], patch=TEST_GAINS)
-            assert settings["settings"] == TEST_PREFERENCES, (phase, settings["settings"])
+            assert settings["settings"] == expected, (phase, settings["settings"])
             assert {key: mix[key] for key in TEST_GAINS} == TEST_GAINS and mix["routeActive"] is False
         finally:
             session.close()
@@ -134,7 +136,7 @@ def verify_reinstall_profile(exe, phase):
                 child.wait()
                 raise
     assert child.returncode == 0
-    assert json.loads(preferences.read_bytes()) == {"settings": TEST_PREFERENCES}
+    assert json.loads(preferences.read_bytes()) == {"settings": expected}
     sections = json.loads(backup.read_bytes())["settings"]
     assert all(sections[path.name] == json.loads(path.read_bytes()) for path in (preferences, gains))
     report = {"phase": phase, "helperPid": child.pid, "routeActive": mix["routeActive"],
@@ -224,13 +226,6 @@ def main(installed_exe=None):
                 mix = fetch(41838,"/mix/gains").json()
                 report["portAudioSha256"] = verify_audio_driver(Path(exe), cwd, env, out)
                 report["nativeServicePorts"] = [41835, 41836, 41838, 41839]
-                if os.environ.get("GITHUB_ACTIONS") == "true" and not any(
-                        p.info["name"] == "Spotify.exe" for p in psutil.process_iter(["name"])):
-                    check = subprocess.run([exe, "check-spotify"], cwd=cwd, env=env, capture_output=True,
-                                           text=True, check=True, timeout=25, creationflags=subprocess.CREATE_NO_WINDOW)
-                    diagnostic = json.loads(check.stdout)
-                    assert not diagnostic["playerFound"] and not diagnostic["attached"] and not diagnostic["signal"]
-                    report["noPlayerDiagnostic"] = diagnostic
                 assert mix["engineAvailable"] and not mix["routeActive"]
                 report["nativeMix"] = {k:mix[k] for k in ("engineAvailable","micGain","musicGain","routeActive")}
                 panel = fetch(41839, "/wrist")
@@ -252,7 +247,6 @@ def main(installed_exe=None):
                 assert health["service"]=="lummix-media" and health["protocol"]==2
                 assert health["runtime"] == "rust"
                 assert MEDIA_CAPABILITIES<=set(health["capabilities"])
-                assert "spotify-smtc-rust-v1" in health["capabilities"]
                 report["mediaCapabilities"]=sorted(health["capabilities"])
                 mic=fetch(41838,"/mix/mic").json()
                 assert isinstance(mic["inputs"],list) and mic["routeActive"] is False
@@ -267,23 +261,9 @@ def main(installed_exe=None):
                     alias=json.loads(result.stdout)
                     assert alias["aliasError"] is None and alias["captureName"]==mic["captureName"]
                     report["alreadyNamedEndpoint"]=alias["captureName"]
-                player = fetch(41838,"/spotify/status").json()
-                report["spotify"] = {k:player[k] for k in ("state","edition","installationKnown")}
-                assert player["state"] in {"ready","detected","unsupported","unavailable","no_session","ambiguous"}
-                if player.get("artwork"):
-                    from PIL import Image
-                    encoded = player["artwork"].partition(",")[2]
-                    with Image.open(io.BytesIO(base64.b64decode(encoded))) as img:
-                        img.load()
-                        report["spotifyArtworkPixels"] = list(img.size)
-                if player["state"]=="ready":
-                    peak=fetch(41838,"/spotify/peak",headers={"X-Lum-Spotify-Token":player["token"]}).json()
-                    assert peak["state"] in {"ready","paused","no_local_signal"}
-                    if peak["state"]=="ready": assert 0 <= peak["peak"] <= 1
-                    report["personalPeakRead"]=peak
-                assert fetch(41838,"/spotify/volume").status_code == 403
-                assert fetch(41835,"/spotify-volume.js").status_code == 404
-                report["retiredPlayerVolumeAssetServed"] = False
+                for retired in ("/spotify/status", "/spotify/peak", "/spotify/volume", "/mix/soloist"):
+                    assert fetch(41838, retired).status_code == 404, retired
+                assert mic["spotifyPlayer"] == "web" and mic["spotifyWebBroadcast"] is False
                 ducks = fetch(41838,"/mix/duck").json()
                 assert ducks["state"] in ("waiting_mic","off","unavailable")
                 report["duck"] = {k:ducks[k] for k in ("enabled","state","depthDb")}

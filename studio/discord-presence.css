@@ -1,0 +1,6 @@
+#discord-presence-panel p {margin:.7em 0;line-height:1.5;}
+#discord-presence-panel a {color:var(--sheet-ink);text-underline-offset:.16em;}
+#discord-state {padding:.65em .85em;border-inline-start:3px solid var(--sheet-cue);background:var(--lum-field);}
+#discord-presence-panel details {margin-top:1.15em;border-top:1px solid var(--sheet-line);}
+#discord-presence-panel summary {font-weight:600;}
+#discord-presence-panel [hidden] {display:none;}

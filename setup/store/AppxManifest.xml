@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap uap10 desktop rescap">
+  <Identity Name="Lummix.Lummix" Publisher="CN=6C87E9EA-7535-4FD9-BEE8-9DC6CCFF9B9B"
+            Version="1.0.17.0" ProcessorArchitecture="x64"/>
+  <Properties>
+    <DisplayName>Lummix</DisplayName>
+    <PublisherDisplayName>Lummix</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26300.0"/>
+    <PackageDependency Name="Microsoft.VCLibs.140.00.UWPDesktop" MinVersion="14.0.33728.0"
+                       Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"/>
+  </Dependencies>
+  <Resources><Resource Language="en-US"/></Resources>
+  <Applications>
+    <Application Id="Lummix" Executable="Lummix.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Lummix" Description="Mix your microphone and Spotify for VRChat."
+                          Square150x150Logo="Assets\Square150x150Logo.png"
+                          Square44x44Logo="Assets\Square44x44Logo.png" BackgroundColor="transparent"/>
+      <Extensions>
+        <desktop:Extension Category="windows.startupTask" Executable="Lummix.exe"
+                           EntryPoint="Windows.FullTrustApplication" uap10:Parameters="--startup">
+          <desktop:StartupTask TaskId="LummixAtLogin" Enabled="false" DisplayName="Lummix"/>
+        </desktop:Extension>
+        <desktop:Extension Category="windows.startupTask" Executable="Lummix.exe"
+                           EntryPoint="Windows.FullTrustApplication" uap10:Parameters="--resume-setup">
+          <desktop:StartupTask TaskId="LummixSetupResume" Enabled="false" DisplayName="Finish Lummix audio setup"/>
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <Capability Name="internetClient"/>
+    <rescap:Capability Name="runFullTrust"/>
+    <DeviceCapability Name="microphone"/>
+  </Capabilities>
+</Package>

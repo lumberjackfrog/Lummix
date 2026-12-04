@@ -4,6 +4,7 @@ import ctypes
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -143,20 +144,46 @@ class AddonTests(unittest.TestCase):
         self.assertEqual(self.manager.status()["state"],"ready")
 
     def test_legacy_manifest_and_receipt_stay_byte_exact(self):
-        self.install()
         manifest = {"author":"Lummix","name":"Lummix","version":"v1.0",
                     "description":"Lummix microphone and music controls.",
                     "url":"http://127.0.0.1:41839/wrist","resWidth":720,"resHeight":480,
                     "iconColor":[.68,.52,.78],"defaultScale":.2,"canOpenMultiple":False,"canBeCurved":False}
         raw = (json.dumps(manifest, indent=2) + "\n").encode()
-        digest = lambda data: hashlib.sha256(data).hexdigest()
-        block = (addon.BEGIN + b"\n<script>\n" + self.js.read_bytes()
-                 + b"\n</script>\n<!-- Lummix wrist add-on END -->")
-        receipt = {"owner":"Lummix","format":1,"block":digest(block),
-                   "files":{"app.json":digest(raw),"icon.png":digest((self.assets/"xsoverlay-icon.png").read_bytes())}}
-        self.assertEqual((self.directory/"app.json").read_bytes(),raw)
-        self.assertEqual((self.directory/".lummix-install.json").read_bytes(),
-                         (json.dumps(receipt,sort_keys=True)+"\n").encode())
+        icon = (self.assets/"xsoverlay-icon.png").read_bytes()
+        def receipt(block):
+            proof = {"owner":"Lummix","format":1,"block":hashlib.sha256(block).hexdigest(),
+                     "files":{"app.json":hashlib.sha256(raw).hexdigest(),"icon.png":hashlib.sha256(icon).hexdigest()}}
+            return (json.dumps(proof,sort_keys=True)+"\n").encode()
+
+        script_end = self.js.read_bytes()+b"\n</script>\n<!-- Lummix wrist add-on END -->"
+        legacy = addon.BEGIN+b"\n<script>\n"+script_end
+        before, tag, after = self.stock.partition(b"</body>")
+        remaining = tag+after
+        for upgrade in (False,True):
+            with self.subTest(upgrade=upgrade):
+                self.directory.mkdir()
+                (self.directory/"app.json").write_bytes(raw)
+                (self.directory/"icon.png").write_bytes(icon)
+                proof = self.directory/".lummix-install.json"
+                proof.write_bytes(receipt(legacy))
+                self.wrist.write_bytes(before+legacy+remaining)
+
+                status = self.manager.status()
+                self.assertTrue(status["canUpdate"] and status["canRemove"])
+                self.assertEqual(proof.read_bytes(),receipt(legacy))
+                if upgrade:
+                    self.install()
+                    installed = self.wrist.read_bytes()
+                    self.assertTrue(installed.startswith(before) and installed.endswith(remaining))
+                    block = installed[len(before):-len(remaining)]
+                    keyed = re.escape(addon.BEGIN)+rb'\n<script data-lummix-wrist="[A-Za-z0-9_-]{43}">\n'+re.escape(script_end)
+                    self.assertTrue(re.fullmatch(keyed,block) is not None)
+                    self.assertEqual(proof.read_bytes(),receipt(block))
+                    self.assertEqual((self.directory/"app.json").read_bytes(),raw)
+                    self.assertEqual((self.directory/"icon.png").read_bytes(),icon)
+                self.assertEqual(self.manager.change("remove")["state"],"installable")
+                self.assertEqual(self.wrist.read_bytes(),self.stock)
+                self.assertFalse(self.directory.exists())
 
     def test_uninstall_entry_point_removes_temporary_owned_addon(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"windows/runtime"))

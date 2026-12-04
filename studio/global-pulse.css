@@ -1,11 +1,73 @@
 .frame .mixer {position:relative;}
-.frame .mixer > .lum-pulse-layer {
+.frame .mixer > .lum-pulse-layer, .wrist-pulse .lum-pulse-layer, .frame .mixer .lum-viz-body::after {
   position:absolute;inset:0;z-index:2;pointer-events:none;
   border-radius:inherit;opacity:0;
-  box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--lum-control-accent,#ce91e1) 60%,transparent),
-             inset 0 0 26px color-mix(in srgb,var(--lum-control-accent,#ce91e1) 38%,transparent);
-  transition:opacity 560ms ease-out;
+  --pulse-light:color-mix(in srgb,var(--lum-control-accent,#ce91e1) 78%,white);
+  box-shadow:inset 0 0 0 2px var(--pulse-light),inset 0 0 36px 3px color-mix(in srgb,var(--pulse-light) 70%,transparent);
+  transition:opacity 55ms linear;
+}
+.frame .mixer .lum-viz-body::after {
+  content:"";opacity:var(--lum-art-pulse,0);
+  box-shadow:inset 0 -12px 46px -10px color-mix(in srgb,var(--pulse-light) 82%,transparent);
+}
+/* The native Library covers the album area. These two accents also sit in
+   the mixer chrome, so the beat stays visible in both player views. */
+.frame .mixer .spotify-web-nav {position:relative;}
+.frame .mixer .spotify-web-nav::before,
+.frame .mixer .channel:has(#music) .head::before {
+  content:"";position:absolute;left:0;right:0;bottom:0;height:3px;
+  z-index:1;pointer-events:none;border-radius:3px;
+  background:linear-gradient(90deg,transparent,var(--lum-control-accent,#ce91e1) 38%,
+    color-mix(in srgb,var(--lum-control-accent,#ce91e1) 68%,white) 80%,transparent);
+  opacity:var(--lum-art-pulse,0);
+  transform:scaleX(var(--lum-art-pulse,0));transform-origin:left center;
+  transition:opacity 65ms ease-out,transform 75ms ease-out;
+}
+.frame .mixer .spotify-web-nav::before {
+  height:4px;transform-origin:center;
+  box-shadow:0 -2px 9px color-mix(in srgb,var(--lum-control-accent,#ce91e1) 58%,transparent);
+}
+.frame .mixer #spotify-web-listening .web-art-backdrop {
+  transform:scale(calc(1 + .018 * var(--lum-art-pulse,0)));
+  transition:transform 90ms ease-out;
+}
+/* Four narrow paint surfaces keep the center and its native Spotify child clear.
+   Opacity follows the active track's existing audio meter. */
+.lum-window-beat {
+  display:contents;
+  --rim-color:var(--lum-control-accent,#ce91e1);
+  --rim-highlight:color-mix(in srgb,var(--rim-color) 77%,white);
+  --rim-width:clamp(11px,1.1vw,20px);
+}
+.lum-window-beat > span {
+  position:fixed;z-index:150;pointer-events:none;opacity:var(--lum-window-pulse,0);
+  background:linear-gradient(var(--rim-direction),var(--rim-highlight) 0 2px,
+    var(--rim-color) 3px,color-mix(in srgb,var(--rim-color) 44%,transparent) 6px,transparent);
+  transition:opacity 60ms linear;
+}
+.lum-window-beat > [data-edge="top"] {inset:0 0 auto;height:var(--rim-width);--rim-direction:to bottom;}
+.lum-window-beat > [data-edge="right"] {inset:0 0 0 auto;width:var(--rim-width);--rim-direction:to left;}
+.lum-window-beat > [data-edge="bottom"] {inset:auto 0 0;height:var(--rim-width);--rim-direction:to top;}
+.lum-window-beat > [data-edge="left"] {inset:0 auto 0 0;width:var(--rim-width);--rim-direction:to right;}
+:root[data-board-view="wrist"] .lum-window-beat > span {display:none;}
+html.wrist-pulse, html.wrist-pulse body {margin:0;width:100%;height:100%;background:transparent;overflow:hidden;pointer-events:none;}
+.wrist-pulse .lum-pulse-layer {
+  border-radius:16px;
+  box-shadow:inset 0 0 0 2px var(--pulse-light),inset 0 0 19px 2px color-mix(in srgb,var(--pulse-light) 72%,transparent);
 }
 @media (prefers-reduced-motion:reduce) {
-  .frame .mixer > .lum-pulse-layer {display:none;}
+  .frame .mixer > .lum-pulse-layer, .wrist-pulse .lum-pulse-layer, .frame .mixer .lum-viz-body::after,
+  .frame .mixer .spotify-web-nav::before, .frame .mixer .channel:has(#music) .head::before {display:none;}
+  .frame .mixer #spotify-web-listening .web-art-backdrop {transform:none;transition:none;}
+  html[data-gentle-pulse] .frame .mixer .spotify-web-nav::before,
+  html[data-gentle-pulse] .frame .mixer .channel:has(#music) .head::before {
+    display:block;transform:none;box-shadow:none;opacity:var(--lum-art-pulse,0);transition:opacity 140ms ease-in-out;
+  }
+  html.wrist-pulse[data-gentle-pulse] .lum-pulse-layer {
+    display:block;box-shadow:inset 0 0 0 2px var(--pulse-light),inset 0 0 7px var(--lum-control-accent);
+    transition:opacity 140ms ease-in-out!important;
+  }
+  .lum-window-beat > span {display:none;}
+  html[data-gentle-pulse] .lum-window-beat > span {display:block;transition:opacity 150ms ease-in-out!important;}
+  html[data-board-view="wrist"][data-gentle-pulse] .lum-window-beat > span {display:none;}
 }

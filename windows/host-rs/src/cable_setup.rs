@@ -8,7 +8,7 @@ use std::{
         ffi::{OsStrExt, OsStringExt},
         fs::OpenOptionsExt,
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::{null, null_mut},
     slice,
 };
@@ -62,6 +62,7 @@ fn qualified_pair(raw: &Value) -> Option<Value> {
         if eq(&driver["name"], DRIVER)
             && eq(&driver["provider"], PROVIDER)
             && eq(&driver["hardware"], HARDWARE)
+            && driver["packageInstalled"] != false
         {
             present = true;
             if driver["signed"].as_bool() == Some(true) && eq(&driver["signer"], PUBLISHER) {
@@ -148,6 +149,69 @@ fn registry_endpoints() -> io::Result<Value> {
         flows[flow] = json!(endpoints);
     }
     Ok(flows)
+}
+
+// A saved pair is a lookup hint. Windows still has to report the current endpoints,
+// the registered driver and a valid Microsoft signature on its installed INF.
+pub(super) fn published_inf(name: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let name = name.to_ascii_lowercase();
+    let number = name.strip_prefix("oem")?.strip_suffix(".inf")?;
+    if number.is_empty() || number.len() > 10 || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut directory = [0u16; 32768];
+    let len = unsafe { GetSystemWindowsDirectoryW(directory.as_mut_ptr(), directory.len() as u32) } as usize;
+    if len == 0 || len >= directory.len() { return None; }
+    Some(PathBuf::from(OsString::from_wide(&directory[..len])).join("INF").join(name))
+}
+
+fn signed_installed_inf(name: &str) -> bool {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{SetupVerifyInfFileW, SP_INF_SIGNER_INFO_V2_W};
+    let Some(path) = published_inf(name) else { return false; };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut signer: SP_INF_SIGNER_INFO_V2_W = unsafe { std::mem::zeroed() };
+    signer.cbSize = std::mem::size_of_val(&signer) as u32;
+    if unsafe { SetupVerifyInfFileW(wide.as_ptr(), null(), &mut signer) } == 0 { return false; }
+    let end = signer.DigitalSigner.iter().position(|ch| *ch == 0).unwrap_or(signer.DigitalSigner.len());
+    String::from_utf16_lossy(&signer.DigitalSigner[..end]).eq_ignore_ascii_case(PUBLISHER)
+}
+
+pub(super) fn remembered_pair(path: &Path) -> Option<Value> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(8193).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 8192 { return None; }
+    let saved: Value = serde_json::from_slice(&bytes).ok()?;
+    let endpoints = registry_endpoints().ok()?;
+    let mut packages = HashSet::new();
+    for flow in ["Render", "Capture"] {
+        for item in endpoints[flow].as_array()? {
+            if item["state"] == 1 && eq(&item["hardware"], HARDWARE) && eq(&item["description"], DRIVER) {
+                packages.insert(item["inf"].as_str()?.to_ascii_lowercase());
+            }
+        }
+    }
+    if packages.is_empty() { return None; }
+    let class = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
+        r"SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}",
+        KEY_READ | KEY_WOW64_64KEY,
+    ).ok()?;
+    let mut drivers = Vec::new();
+    for key in class.enum_keys().filter_map(Result::ok) {
+        if key.len() != 4 || !key.bytes().all(|b| b.is_ascii_digit()) { continue; }
+        let Ok(device) = class.open_subkey(key) else { continue; };
+        let value = |k: &str| device.get_value::<String, _>(k).unwrap_or_default();
+        let inf = value("InfPath").to_ascii_lowercase();
+        if packages.contains(&inf) && value("DriverDesc").eq_ignore_ascii_case(DRIVER)
+            && value("ProviderName").eq_ignore_ascii_case(PROVIDER)
+            && value("MatchingDeviceId").eq_ignore_ascii_case(HARDWARE) && signed_installed_inf(&inf) {
+            packages.remove(&inf);
+            drivers.push(json!({"name":DRIVER,"provider":PROVIDER,"hardware":HARDWARE,
+                "signed":true,"signer":PUBLISHER,"inf":inf}));
+        }
+    }
+    let pair = qualified_pair(&json!({"endpoints":endpoints,"drivers":drivers}))?;
+    (pair["state"] == "ready" && pair["endpointIds"] == saved).then_some(pair)
 }
 
 pub fn qualified_live(mut input: Value) -> Option<Value> {
@@ -420,6 +484,18 @@ mod tests {
         raw["drivers"] = json!([]);
         raw["endpoints"]["Render"] = json!([]);
         assert_eq!(qualified_pair(&raw).unwrap()["state"], "missing");
+    }
+
+    #[test]
+    fn retained_windows_device_rows_do_not_block_a_reinstall_after_the_inf_is_removed() {
+        let mut raw = json!({"drivers":[{"name":DRIVER,"hardware":HARDWARE,"provider":PROVIDER,
+            "inf":"oem25.inf","signed":false,"packageInstalled":false}],"endpoints":{"Render":[],"Capture":[]}});
+        assert_eq!(qualified_pair(&raw).unwrap()["state"], "missing");
+        raw["drivers"][0]["packageInstalled"] = json!(true);
+        assert_eq!(qualified_pair(&raw).unwrap()["state"], "partial");
+        raw["drivers"][0]["packageInstalled"] = Value::Null;
+        assert_eq!(qualified_pair(&raw).unwrap()["state"], "partial");
+        assert!(published_inf("../oem25.inf").is_none());
     }
 
     #[test]

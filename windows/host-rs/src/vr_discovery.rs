@@ -66,7 +66,7 @@ impl Drop for Snapshot {
     }
 }
 
-pub fn processes() -> io::Result<BTreeSet<String>> {
+fn visit_processes(mut visit: impl FnMut(&PROCESSENTRY32W) -> bool) -> io::Result<()> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
@@ -77,10 +77,10 @@ pub fn processes() -> io::Result<BTreeSet<String>> {
     if unsafe { Process32FirstW(snapshot.0, &mut row) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let mut names = BTreeSet::new();
     loop {
-        let exe = wide_string(&row.szExeFile).to_lowercase();
-        names.insert(exe.strip_suffix(".exe").unwrap_or(&exe).to_owned());
+        if !visit(&row) {
+            break;
+        }
         if unsafe { Process32NextW(snapshot.0, &mut row) } == 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
@@ -89,7 +89,29 @@ pub fn processes() -> io::Result<BTreeSet<String>> {
             break;
         }
     }
+    Ok(())
+}
+
+pub fn processes() -> io::Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    visit_processes(|row| {
+        let exe = wide_string(&row.szExeFile).to_lowercase();
+        names.insert(exe.strip_suffix(".exe").unwrap_or(&exe).to_owned());
+        true
+    })?;
     Ok(names)
+}
+
+pub(crate) fn process_named(pid: u32, name: &str) -> bool {
+    let mut found = false;
+    let result = visit_processes(|row| {
+        if row.th32ProcessID != pid {
+            return true;
+        }
+        found = wide_string(&row.szExeFile).eq_ignore_ascii_case(name);
+        false
+    });
+    result.is_ok() && found
 }
 
 fn devices_present() -> io::Result<Vec<u16>> {
@@ -139,7 +161,7 @@ fn property(device: u32, field: u32) -> Option<String> {
     (status == CR_SUCCESS).then(|| wide_string(&data[..(size as usize / 2).min(data.len())]))
 }
 
-fn physical() -> io::Result<BTreeSet<String>> {
+pub(crate) fn physical() -> io::Result<BTreeSet<String>> {
     let devices = devices_present()?;
     let mut names = BTreeSet::new();
     let mut index = 0;

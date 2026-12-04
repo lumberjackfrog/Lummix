@@ -16,8 +16,8 @@ use tiny_http::Method;
 
 const HOST: &str = "127.0.0.1:41836";
 const DESKTOP: &str = "http://127.0.0.1:41835";
-const WRIST: &str = "/vendor/_UI/Default/Wrist.html";
 const SETUP: &str = "/setup-cable";
+const RESTORE: &str = "/restore-audio-devices";
 const CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors http://127.0.0.1:41835 file:; base-uri 'none'; form-action 'none'";
 const MISSING: &str = r#"<!doctype html><meta charset="utf-8"><style>html{color-scheme:dark;font:16px system-ui}body{padding:1em}</style><p>Wrist preview requires XSOverlay on this PC.</p>"#;
 
@@ -26,6 +26,7 @@ type Setup = extern "C" fn(action: u32, output: *mut u8, capacity: usize) -> usi
 struct Preview {
     root: PathBuf,
     installed: Option<PathBuf>,
+    wrist_url: Option<String>,
     config: PathBuf,
     setup: Box<dyn Fn(u32) -> Option<Value> + Send + Sync>,
     token: Mutex<Token>,
@@ -76,6 +77,26 @@ fn asset(request: Request, body: Vec<u8>, mime: &str) {
 
 fn reject(request: Request, status: u16) {
     send(request, status, b"{}".to_vec(), "application/json", &[]);
+}
+
+fn reference_theme(prefs: &Value) -> Value {
+    let dark = prefs["UseDarkTheme"].as_bool().unwrap_or(false);
+    let color = &prefs["AccentColor"];
+    let accent = color.as_str().map(|value| value.trim_start_matches('#'))
+        .filter(|value| value.len() == 6 && value.bytes().all(|ch| ch.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase).unwrap_or_else(|| {
+            let [r, g, b] = [("r", 0.48), ("g", 0.04), ("b", 0.65)].map(|(name, default)| {
+                let component = color[name].as_f64().unwrap_or(default).clamp(0.0, 1.0);
+                (component * 255.0).round() as u8
+            });
+            format!("{r:02x}{g:02x}{b:02x}")
+        });
+    json!({
+        "ThemeType": 1, "UseMediaTheme": prefs["MediaThemeing"].as_bool().unwrap_or(false),
+        "Hi": if dark {"555555"} else {"eeeeee"}, "Mid": if dark {"444444"} else {"dddddd"},
+        "Dark": if dark {"333333"} else {"cccccc"}, "Contrast": if dark {"ffffff"} else {"111111"},
+        "Accent": accent, "AccentBright": accent, "Confirm": "73da79", "Warning": "ffcc76", "Error": "ff7474"
+    })
 }
 
 fn cors_json(request: Request, status: u16, data: Value) {
@@ -178,7 +199,7 @@ impl Preview {
                 _ => return reject(request, 400),
             }
             if !token.used {
-                action = 1;
+                action = if request.target == RESTORE { 4 } else { 1 };
                 token.used = true;
             }
         } else if !token.valid() || token.used {
@@ -209,7 +230,7 @@ impl Preview {
             .and_then(|root| read_vendor(root, route));
         match asset_data {
             Some((mut bytes, kind)) => {
-                if route == WRIST {
+                if Some(route) == self.wrist_url.as_deref() {
                     let Ok(tile) = fs::read(self.root.join("wrist-tile.html")) else {
                         return reject(request, 404);
                     };
@@ -227,12 +248,17 @@ impl Preview {
         }
     }
 
-    fn fixture(&self, request: Request) {
-        let prefs = fs::read(&self.config)
+    fn wrist_settings(&self) -> Value {
+        fs::read(&self.config)
             .ok()
-            .and_then(|data| serde_json::from_slice::<Value>(&data).ok());
+            .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
+            .unwrap_or_default()
+    }
+
+    fn fixture(&self, request: Request) {
+        let prefs = self.wrist_settings();
         let mut snapshot = serde_json::Map::new();
-        if let Some(prefs) = prefs {
+        if prefs.is_object() {
             for key in [
                 "UseDarkTheme",
                 "AccentColor",
@@ -246,8 +272,10 @@ impl Preview {
         let Ok(script) = fs::read(self.root.join("wrist-fixture.js")) else {
             return reject(request, 404);
         };
-        let mut prefix =
-            format!("const savedSettings = {};\n", Value::Object(snapshot)).into_bytes();
+        let mut prefix = format!(
+            "const savedSettings = {};\nconst fixtureTheme = {};\n",
+            Value::Object(snapshot), reference_theme(&prefs)
+        ).into_bytes();
         prefix.extend_from_slice(&script);
         asset(request, prefix, "text/javascript; charset=utf-8");
     }
@@ -256,7 +284,8 @@ impl Preview {
         if !has_header(&request, "Host", HOST) {
             return reject(request, 403);
         }
-        if request.method == Method::Options && request.target == SETUP {
+        let setup_action = matches!(request.target.as_str(), SETUP | RESTORE);
+        if request.method == Method::Options && setup_action {
             let headers = single_header(&request, "Access-Control-Request-Headers")
                 .unwrap_or("")
                 .split(',')
@@ -289,7 +318,7 @@ impl Preview {
             }
             return reject(request, 403);
         }
-        if request.method == Method::Post && request.target == SETUP {
+        if request.method == Method::Post && setup_action {
             return self.setup(request, true);
         }
         if request.method != Method::Get {
@@ -306,8 +335,18 @@ impl Preview {
             "/lummix-health" => asset(request, json!({
                 "service":"lummix-wrist", "ready":true, "vendorAvailable":self.installed.is_some(), "cableRestartSupport":true
             }).to_string().into_bytes(), "application/json"),
-            "/preview" if self.installed.is_some() => send(request, 302, Vec::new(), "text/html", &[("Location", WRIST)]),
-            "/preview" => asset(request, MISSING.as_bytes().to_vec(), "text/html; charset=utf-8"),
+            "/preview" => match self.wrist_url.as_deref() {
+                Some(location) => send(request, 302, Vec::new(), "text/html", &[("Location", location)]),
+                None => asset(request, MISSING.as_bytes().to_vec(), "text/html; charset=utf-8"),
+            },
+            // A hidden personal-player pane needs only the saved XSOverlay colors.
+            // Keep the real installed wrist page available for visible previews and cover-derived themes.
+            "/preview-theme" => {
+                let theme = self.wrist_url.as_ref().map(|_| reference_theme(&self.wrist_settings()));
+                let message = json!({"type":"lum-wrist-reference", "theme":theme});
+                let page = format!("<!doctype html><meta charset=utf-8><script>parent.postMessage({message},'{DESKTOP}')</script>");
+                asset(request, page.into_bytes(), "text/html; charset=utf-8")
+            }
             "/revision" => {
                 let a = mtime(self.root.join("wrist-tile.html"));
                 let b = mtime(self.root.join("wrist-fixture.js"));
@@ -340,12 +379,13 @@ pub fn open_native(
     qa: bool,
     setup: impl Fn(u32) -> Option<Value> + Send + Sync + 'static,
 ) -> Option<(Listener, u16)> {
-    let installed = installed
-        .and_then(|path| path.canonicalize().ok())
-        .filter(|path| path.join("_UI/Default/Wrist.html").is_file());
+    let installed = installed.and_then(|path| path.canonicalize().ok());
+    let wrist_url = installed.as_deref().and_then(crate::xsoverlay::wrist_relative)
+        .map(|path| format!("/vendor/{path}"));
     let state = Preview {
         root,
-        installed,
+        installed: installed.filter(|_| wrist_url.is_some()),
+        wrist_url,
         config,
         setup: Box::new(setup),
         token: Mutex::new(Token::new()?),

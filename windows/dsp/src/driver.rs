@@ -201,6 +201,19 @@ pub unsafe extern "C" fn lummix_driver_stream(
     result
 }
 
+pub(crate) unsafe fn private_stream(driver: &Arc<Driver>, engine: &Engine, input: *const c_char) -> OpenResult {
+    let mut active = driver.streams.lock().unwrap();
+    let api = &driver.api;
+    let refresh = if *active == 0 { api.refresh } else { None };
+    let mic = unsafe { devices::indexes(&api.stream, api.count, api.endpoint, refresh, input, c"[]".as_ptr(), true) }.mic;
+    let result = unsafe { super::open_stream(engine, &api.stream, mic, None, settings()) };
+    if let Some(route) = unsafe { result.handle.as_mut() } {
+        route.driver = Some(Arc::clone(driver));
+        *active += 1;
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
